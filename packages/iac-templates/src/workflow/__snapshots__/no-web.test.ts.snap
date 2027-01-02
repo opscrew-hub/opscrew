@@ -327,7 +327,13 @@ stages:
                         reserve() {
                           _had="$(size_of "$2")"
                           _more=$(($(size_of "$1") - _had))
-                          if [ "$_more" -le 0 ] || head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi
+                          if [ "$_more" -le 0 ]; then return 0; fi
+                          case "$2" in
+                            *mask.re)
+                              if [ "$_more" -lt 4 ]; then _more=4; fi
+                              if _fill="$(head -c $((_more - 4)) /dev/zero | tr "\\000" "|")" && printf "%s" "(?:$_fill)" >> "$2"; then return 0; fi ;;
+                            *) if head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi ;;
+                          esac
                           cut_to "$2" "$_had"
                           return 1
                         }
@@ -339,6 +345,14 @@ stages:
                         place() {
                           set -eu
                           cd "$1"
+                          if grep -qs "^encryption " .snapshots/.held; then
+                            echo "The data of this app is being moved into its encrypted volume, or is there already, so this deploy stopped and changed nothing. Merge the pull request that turns encryption on, and deploy that version." >&2
+                            exit 1
+                          fi
+                          if [ -f "$up/compose.yaml" ] && [ -f compose.yaml ] && [ ! -w compose.yaml ]; then
+                            echo "$1/compose.yaml is not the deploy user's, so this deploy stopped and changed nothing. OpsCrew leaves it that way when it moves the app's data into its encrypted volume: deploy the version that has encryption on. If you changed its owner yourself, give it back to the deploy user." >&2
+                            exit 1
+                          fi
                           values=""
                           for f in .encrypted-env-names app.env; do
                             if [ ! -f "$up/$f" ]; then continue; fi
@@ -351,8 +365,13 @@ stages:
                               echo "$1/$f is a folder on the server, where this version has a file. Remove that folder, then run the deploy again." >&2
                               exit 1
                             fi
-                            if [ ! -f "$f" ]; then continue; fi
-                            if cmp -s "$up/$f" "$f"; then rm -f "$up/$f"; else chmod "$(mode_of "$f")" "$up/$f"; fi
+                            if [ -f "$f" ] && cmp -s "$up/$f" "$f"; then rm -f "$up/$f"; continue; fi
+                            case "$f" in */*) at="\${f%/*}" ;; *.env | mask.re) at="$f" ;; *) at=. ;; esac
+                            if [ -e "$at" ] && [ ! -w "$at" ]; then
+                              echo "The deploy user can not write $1/$at. Give it back to that user, then run the deploy again." >&2
+                              exit 1
+                            fi
+                            if [ -f "$f" ]; then chmod "$(mode_of "$f")" "$up/$f"; fi
                           done
                           longer=""
                           for new in "$up"/*.env "$up/mask.re"; do
@@ -687,7 +706,13 @@ stages:
                         reserve() {
                           _had="$(size_of "$2")"
                           _more=$(($(size_of "$1") - _had))
-                          if [ "$_more" -le 0 ] || head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi
+                          if [ "$_more" -le 0 ]; then return 0; fi
+                          case "$2" in
+                            *mask.re)
+                              if [ "$_more" -lt 4 ]; then _more=4; fi
+                              if _fill="$(head -c $((_more - 4)) /dev/zero | tr "\\000" "|")" && printf "%s" "(?:$_fill)" >> "$2"; then return 0; fi ;;
+                            *) if head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi ;;
+                          esac
                           cut_to "$2" "$_had"
                           return 1
                         }
@@ -968,7 +993,13 @@ stages:
                         reserve() {
                           _had="$(size_of "$2")"
                           _more=$(($(size_of "$1") - _had))
-                          if [ "$_more" -le 0 ] || head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi
+                          if [ "$_more" -le 0 ]; then return 0; fi
+                          case "$2" in
+                            *mask.re)
+                              if [ "$_more" -lt 4 ]; then _more=4; fi
+                              if _fill="$(head -c $((_more - 4)) /dev/zero | tr "\\000" "|")" && printf "%s" "(?:$_fill)" >> "$2"; then return 0; fi ;;
+                            *) if head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi ;;
+                          esac
                           cut_to "$2" "$_had"
                           return 1
                         }
@@ -980,6 +1011,14 @@ stages:
                         place() {
                           set -eu
                           cd "$1"
+                          if grep -qs "^encryption " .snapshots/.held; then
+                            echo "The data of this app is being moved into its encrypted volume, or is there already, so this deploy stopped and changed nothing. Merge the pull request that turns encryption on, and deploy that version." >&2
+                            exit 1
+                          fi
+                          if [ -f "$up/compose.yaml" ] && [ -f compose.yaml ] && [ ! -w compose.yaml ]; then
+                            echo "$1/compose.yaml is not the deploy user's, so this deploy stopped and changed nothing. OpsCrew leaves it that way when it moves the app's data into its encrypted volume: deploy the version that has encryption on. If you changed its owner yourself, give it back to the deploy user." >&2
+                            exit 1
+                          fi
                           values=""
                           for f in .encrypted-env-names app.env; do
                             if [ ! -f "$up/$f" ]; then continue; fi
@@ -992,8 +1031,13 @@ stages:
                               echo "$1/$f is a folder on the server, where this version has a file. Remove that folder, then run the deploy again." >&2
                               exit 1
                             fi
-                            if [ ! -f "$f" ]; then continue; fi
-                            if cmp -s "$up/$f" "$f"; then rm -f "$up/$f"; else chmod "$(mode_of "$f")" "$up/$f"; fi
+                            if [ -f "$f" ] && cmp -s "$up/$f" "$f"; then rm -f "$up/$f"; continue; fi
+                            case "$f" in */*) at="\${f%/*}" ;; *.env | mask.re) at="$f" ;; *) at=. ;; esac
+                            if [ -e "$at" ] && [ ! -w "$at" ]; then
+                              echo "The deploy user can not write $1/$at. Give it back to that user, then run the deploy again." >&2
+                              exit 1
+                            fi
+                            if [ -f "$f" ]; then chmod "$(mode_of "$f")" "$up/$f"; fi
                           done
                           longer=""
                           for new in "$up"/*.env "$up/mask.re"; do
@@ -1328,7 +1372,13 @@ stages:
                         reserve() {
                           _had="$(size_of "$2")"
                           _more=$(($(size_of "$1") - _had))
-                          if [ "$_more" -le 0 ] || head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi
+                          if [ "$_more" -le 0 ]; then return 0; fi
+                          case "$2" in
+                            *mask.re)
+                              if [ "$_more" -lt 4 ]; then _more=4; fi
+                              if _fill="$(head -c $((_more - 4)) /dev/zero | tr "\\000" "|")" && printf "%s" "(?:$_fill)" >> "$2"; then return 0; fi ;;
+                            *) if head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi ;;
+                          esac
                           cut_to "$2" "$_had"
                           return 1
                         }
@@ -1806,7 +1856,13 @@ stages:
                         reserve() {
                           _had="$(size_of "$2")"
                           _more=$(($(size_of "$1") - _had))
-                          if [ "$_more" -le 0 ] || head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi
+                          if [ "$_more" -le 0 ]; then return 0; fi
+                          case "$2" in
+                            *mask.re)
+                              if [ "$_more" -lt 4 ]; then _more=4; fi
+                              if _fill="$(head -c $((_more - 4)) /dev/zero | tr "\\000" "|")" && printf "%s" "(?:$_fill)" >> "$2"; then return 0; fi ;;
+                            *) if head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi ;;
+                          esac
                           cut_to "$2" "$_had"
                           return 1
                         }
@@ -1818,6 +1874,14 @@ stages:
                         place() {
                           set -eu
                           cd "$1"
+                          if grep -qs "^encryption " .snapshots/.held; then
+                            echo "The data of this app is being moved into its encrypted volume, or is there already, so this deploy stopped and changed nothing. Merge the pull request that turns encryption on, and deploy that version." >&2
+                            exit 1
+                          fi
+                          if [ -f "$up/compose.yaml" ] && [ -f compose.yaml ] && [ ! -w compose.yaml ]; then
+                            echo "$1/compose.yaml is not the deploy user's, so this deploy stopped and changed nothing. OpsCrew leaves it that way when it moves the app's data into its encrypted volume: deploy the version that has encryption on. If you changed its owner yourself, give it back to the deploy user." >&2
+                            exit 1
+                          fi
                           values=""
                           for f in .encrypted-env-names app.env; do
                             if [ ! -f "$up/$f" ]; then continue; fi
@@ -1830,8 +1894,13 @@ stages:
                               echo "$1/$f is a folder on the server, where this version has a file. Remove that folder, then run the deploy again." >&2
                               exit 1
                             fi
-                            if [ ! -f "$f" ]; then continue; fi
-                            if cmp -s "$up/$f" "$f"; then rm -f "$up/$f"; else chmod "$(mode_of "$f")" "$up/$f"; fi
+                            if [ -f "$f" ] && cmp -s "$up/$f" "$f"; then rm -f "$up/$f"; continue; fi
+                            case "$f" in */*) at="\${f%/*}" ;; *.env | mask.re) at="$f" ;; *) at=. ;; esac
+                            if [ -e "$at" ] && [ ! -w "$at" ]; then
+                              echo "The deploy user can not write $1/$at. Give it back to that user, then run the deploy again." >&2
+                              exit 1
+                            fi
+                            if [ -f "$f" ]; then chmod "$(mode_of "$f")" "$up/$f"; fi
                           done
                           longer=""
                           for new in "$up"/*.env "$up/mask.re"; do
@@ -2143,7 +2212,13 @@ stages:
                         reserve() {
                           _had="$(size_of "$2")"
                           _more=$(($(size_of "$1") - _had))
-                          if [ "$_more" -le 0 ] || head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi
+                          if [ "$_more" -le 0 ]; then return 0; fi
+                          case "$2" in
+                            *mask.re)
+                              if [ "$_more" -lt 4 ]; then _more=4; fi
+                              if _fill="$(head -c $((_more - 4)) /dev/zero | tr "\\000" "|")" && printf "%s" "(?:$_fill)" >> "$2"; then return 0; fi ;;
+                            *) if head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi ;;
+                          esac
                           cut_to "$2" "$_had"
                           return 1
                         }
@@ -2403,7 +2478,13 @@ stages:
                         reserve() {
                           _had="$(size_of "$2")"
                           _more=$(($(size_of "$1") - _had))
-                          if [ "$_more" -le 0 ] || head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi
+                          if [ "$_more" -le 0 ]; then return 0; fi
+                          case "$2" in
+                            *mask.re)
+                              if [ "$_more" -lt 4 ]; then _more=4; fi
+                              if _fill="$(head -c $((_more - 4)) /dev/zero | tr "\\000" "|")" && printf "%s" "(?:$_fill)" >> "$2"; then return 0; fi ;;
+                            *) if head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi ;;
+                          esac
                           cut_to "$2" "$_had"
                           return 1
                         }
@@ -2415,6 +2496,14 @@ stages:
                         place() {
                           set -eu
                           cd "$1"
+                          if grep -qs "^encryption " .snapshots/.held; then
+                            echo "The data of this app is being moved into its encrypted volume, or is there already, so this deploy stopped and changed nothing. Merge the pull request that turns encryption on, and deploy that version." >&2
+                            exit 1
+                          fi
+                          if [ -f "$up/compose.yaml" ] && [ -f compose.yaml ] && [ ! -w compose.yaml ]; then
+                            echo "$1/compose.yaml is not the deploy user's, so this deploy stopped and changed nothing. OpsCrew leaves it that way when it moves the app's data into its encrypted volume: deploy the version that has encryption on. If you changed its owner yourself, give it back to the deploy user." >&2
+                            exit 1
+                          fi
                           values=""
                           for f in .encrypted-env-names app.env; do
                             if [ ! -f "$up/$f" ]; then continue; fi
@@ -2427,8 +2516,13 @@ stages:
                               echo "$1/$f is a folder on the server, where this version has a file. Remove that folder, then run the deploy again." >&2
                               exit 1
                             fi
-                            if [ ! -f "$f" ]; then continue; fi
-                            if cmp -s "$up/$f" "$f"; then rm -f "$up/$f"; else chmod "$(mode_of "$f")" "$up/$f"; fi
+                            if [ -f "$f" ] && cmp -s "$up/$f" "$f"; then rm -f "$up/$f"; continue; fi
+                            case "$f" in */*) at="\${f%/*}" ;; *.env | mask.re) at="$f" ;; *) at=. ;; esac
+                            if [ -e "$at" ] && [ ! -w "$at" ]; then
+                              echo "The deploy user can not write $1/$at. Give it back to that user, then run the deploy again." >&2
+                              exit 1
+                            fi
+                            if [ -f "$f" ]; then chmod "$(mode_of "$f")" "$up/$f"; fi
                           done
                           longer=""
                           for new in "$up"/*.env "$up/mask.re"; do
@@ -2740,7 +2834,13 @@ stages:
                         reserve() {
                           _had="$(size_of "$2")"
                           _more=$(($(size_of "$1") - _had))
-                          if [ "$_more" -le 0 ] || head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi
+                          if [ "$_more" -le 0 ]; then return 0; fi
+                          case "$2" in
+                            *mask.re)
+                              if [ "$_more" -lt 4 ]; then _more=4; fi
+                              if _fill="$(head -c $((_more - 4)) /dev/zero | tr "\\000" "|")" && printf "%s" "(?:$_fill)" >> "$2"; then return 0; fi ;;
+                            *) if head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi ;;
+                          esac
                           cut_to "$2" "$_had"
                           return 1
                         }
@@ -3100,7 +3200,13 @@ pipelines:
                     reserve() {
                       _had="$(size_of "$2")"
                       _more=$(($(size_of "$1") - _had))
-                      if [ "$_more" -le 0 ] || head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi
+                      if [ "$_more" -le 0 ]; then return 0; fi
+                      case "$2" in
+                        *mask.re)
+                          if [ "$_more" -lt 4 ]; then _more=4; fi
+                          if _fill="$(head -c $((_more - 4)) /dev/zero | tr "\\000" "|")" && printf "%s" "(?:$_fill)" >> "$2"; then return 0; fi ;;
+                        *) if head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi ;;
+                      esac
                       cut_to "$2" "$_had"
                       return 1
                     }
@@ -3112,6 +3218,14 @@ pipelines:
                     place() {
                       set -eu
                       cd "$1"
+                      if grep -qs "^encryption " .snapshots/.held; then
+                        echo "The data of this app is being moved into its encrypted volume, or is there already, so this deploy stopped and changed nothing. Merge the pull request that turns encryption on, and deploy that version." >&2
+                        exit 1
+                      fi
+                      if [ -f "$up/compose.yaml" ] && [ -f compose.yaml ] && [ ! -w compose.yaml ]; then
+                        echo "$1/compose.yaml is not the deploy user's, so this deploy stopped and changed nothing. OpsCrew leaves it that way when it moves the app's data into its encrypted volume: deploy the version that has encryption on. If you changed its owner yourself, give it back to the deploy user." >&2
+                        exit 1
+                      fi
                       values=""
                       for f in .encrypted-env-names app.env; do
                         if [ ! -f "$up/$f" ]; then continue; fi
@@ -3124,8 +3238,13 @@ pipelines:
                           echo "$1/$f is a folder on the server, where this version has a file. Remove that folder, then run the deploy again." >&2
                           exit 1
                         fi
-                        if [ ! -f "$f" ]; then continue; fi
-                        if cmp -s "$up/$f" "$f"; then rm -f "$up/$f"; else chmod "$(mode_of "$f")" "$up/$f"; fi
+                        if [ -f "$f" ] && cmp -s "$up/$f" "$f"; then rm -f "$up/$f"; continue; fi
+                        case "$f" in */*) at="\${f%/*}" ;; *.env | mask.re) at="$f" ;; *) at=. ;; esac
+                        if [ -e "$at" ] && [ ! -w "$at" ]; then
+                          echo "The deploy user can not write $1/$at. Give it back to that user, then run the deploy again." >&2
+                          exit 1
+                        fi
+                        if [ -f "$f" ]; then chmod "$(mode_of "$f")" "$up/$f"; fi
                       done
                       longer=""
                       for new in "$up"/*.env "$up/mask.re"; do
@@ -3488,7 +3607,13 @@ pipelines:
                     reserve() {
                       _had="$(size_of "$2")"
                       _more=$(($(size_of "$1") - _had))
-                      if [ "$_more" -le 0 ] || head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi
+                      if [ "$_more" -le 0 ]; then return 0; fi
+                      case "$2" in
+                        *mask.re)
+                          if [ "$_more" -lt 4 ]; then _more=4; fi
+                          if _fill="$(head -c $((_more - 4)) /dev/zero | tr "\\000" "|")" && printf "%s" "(?:$_fill)" >> "$2"; then return 0; fi ;;
+                        *) if head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi ;;
+                      esac
                       cut_to "$2" "$_had"
                       return 1
                     }
@@ -3675,7 +3800,13 @@ pipelines:
               reserve() {
                 _had="$(size_of "$2")"
                 _more=$(($(size_of "$1") - _had))
-                if [ "$_more" -le 0 ] || head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi
+                if [ "$_more" -le 0 ]; then return 0; fi
+                case "$2" in
+                  *mask.re)
+                    if [ "$_more" -lt 4 ]; then _more=4; fi
+                    if _fill="$(head -c $((_more - 4)) /dev/zero | tr "\\000" "|")" && printf "%s" "(?:$_fill)" >> "$2"; then return 0; fi ;;
+                  *) if head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi ;;
+                esac
                 cut_to "$2" "$_had"
                 return 1
               }
@@ -3687,6 +3818,14 @@ pipelines:
               place() {
                 set -eu
                 cd "$1"
+                if grep -qs "^encryption " .snapshots/.held; then
+                  echo "The data of this app is being moved into its encrypted volume, or is there already, so this deploy stopped and changed nothing. Merge the pull request that turns encryption on, and deploy that version." >&2
+                  exit 1
+                fi
+                if [ -f "$up/compose.yaml" ] && [ -f compose.yaml ] && [ ! -w compose.yaml ]; then
+                  echo "$1/compose.yaml is not the deploy user's, so this deploy stopped and changed nothing. OpsCrew leaves it that way when it moves the app's data into its encrypted volume: deploy the version that has encryption on. If you changed its owner yourself, give it back to the deploy user." >&2
+                  exit 1
+                fi
                 values=""
                 for f in .encrypted-env-names app.env; do
                   if [ ! -f "$up/$f" ]; then continue; fi
@@ -3699,8 +3838,13 @@ pipelines:
                     echo "$1/$f is a folder on the server, where this version has a file. Remove that folder, then run the deploy again." >&2
                     exit 1
                   fi
-                  if [ ! -f "$f" ]; then continue; fi
-                  if cmp -s "$up/$f" "$f"; then rm -f "$up/$f"; else chmod "$(mode_of "$f")" "$up/$f"; fi
+                  if [ -f "$f" ] && cmp -s "$up/$f" "$f"; then rm -f "$up/$f"; continue; fi
+                  case "$f" in */*) at="\${f%/*}" ;; *.env | mask.re) at="$f" ;; *) at=. ;; esac
+                  if [ -e "$at" ] && [ ! -w "$at" ]; then
+                    echo "The deploy user can not write $1/$at. Give it back to that user, then run the deploy again." >&2
+                    exit 1
+                  fi
+                  if [ -f "$f" ]; then chmod "$(mode_of "$f")" "$up/$f"; fi
                 done
                 longer=""
                 for new in "$up"/*.env "$up/mask.re"; do
@@ -4063,7 +4207,13 @@ pipelines:
               reserve() {
                 _had="$(size_of "$2")"
                 _more=$(($(size_of "$1") - _had))
-                if [ "$_more" -le 0 ] || head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi
+                if [ "$_more" -le 0 ]; then return 0; fi
+                case "$2" in
+                  *mask.re)
+                    if [ "$_more" -lt 4 ]; then _more=4; fi
+                    if _fill="$(head -c $((_more - 4)) /dev/zero | tr "\\000" "|")" && printf "%s" "(?:$_fill)" >> "$2"; then return 0; fi ;;
+                  *) if head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi ;;
+                esac
                 cut_to "$2" "$_had"
                 return 1
               }
@@ -4393,7 +4543,13 @@ pipelines:
                     reserve() {
                       _had="$(size_of "$2")"
                       _more=$(($(size_of "$1") - _had))
-                      if [ "$_more" -le 0 ] || head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi
+                      if [ "$_more" -le 0 ]; then return 0; fi
+                      case "$2" in
+                        *mask.re)
+                          if [ "$_more" -lt 4 ]; then _more=4; fi
+                          if _fill="$(head -c $((_more - 4)) /dev/zero | tr "\\000" "|")" && printf "%s" "(?:$_fill)" >> "$2"; then return 0; fi ;;
+                        *) if head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi ;;
+                      esac
                       cut_to "$2" "$_had"
                       return 1
                     }
@@ -4405,6 +4561,14 @@ pipelines:
                     place() {
                       set -eu
                       cd "$1"
+                      if grep -qs "^encryption " .snapshots/.held; then
+                        echo "The data of this app is being moved into its encrypted volume, or is there already, so this deploy stopped and changed nothing. Merge the pull request that turns encryption on, and deploy that version." >&2
+                        exit 1
+                      fi
+                      if [ -f "$up/compose.yaml" ] && [ -f compose.yaml ] && [ ! -w compose.yaml ]; then
+                        echo "$1/compose.yaml is not the deploy user's, so this deploy stopped and changed nothing. OpsCrew leaves it that way when it moves the app's data into its encrypted volume: deploy the version that has encryption on. If you changed its owner yourself, give it back to the deploy user." >&2
+                        exit 1
+                      fi
                       values=""
                       for f in .encrypted-env-names app.env; do
                         if [ ! -f "$up/$f" ]; then continue; fi
@@ -4417,8 +4581,13 @@ pipelines:
                           echo "$1/$f is a folder on the server, where this version has a file. Remove that folder, then run the deploy again." >&2
                           exit 1
                         fi
-                        if [ ! -f "$f" ]; then continue; fi
-                        if cmp -s "$up/$f" "$f"; then rm -f "$up/$f"; else chmod "$(mode_of "$f")" "$up/$f"; fi
+                        if [ -f "$f" ] && cmp -s "$up/$f" "$f"; then rm -f "$up/$f"; continue; fi
+                        case "$f" in */*) at="\${f%/*}" ;; *.env | mask.re) at="$f" ;; *) at=. ;; esac
+                        if [ -e "$at" ] && [ ! -w "$at" ]; then
+                          echo "The deploy user can not write $1/$at. Give it back to that user, then run the deploy again." >&2
+                          exit 1
+                        fi
+                        if [ -f "$f" ]; then chmod "$(mode_of "$f")" "$up/$f"; fi
                       done
                       longer=""
                       for new in "$up"/*.env "$up/mask.re"; do
@@ -4758,7 +4927,13 @@ pipelines:
                     reserve() {
                       _had="$(size_of "$2")"
                       _more=$(($(size_of "$1") - _had))
-                      if [ "$_more" -le 0 ] || head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi
+                      if [ "$_more" -le 0 ]; then return 0; fi
+                      case "$2" in
+                        *mask.re)
+                          if [ "$_more" -lt 4 ]; then _more=4; fi
+                          if _fill="$(head -c $((_more - 4)) /dev/zero | tr "\\000" "|")" && printf "%s" "(?:$_fill)" >> "$2"; then return 0; fi ;;
+                        *) if head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi ;;
+                      esac
                       cut_to "$2" "$_had"
                       return 1
                     }
@@ -4924,7 +5099,13 @@ pipelines:
               reserve() {
                 _had="$(size_of "$2")"
                 _more=$(($(size_of "$1") - _had))
-                if [ "$_more" -le 0 ] || head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi
+                if [ "$_more" -le 0 ]; then return 0; fi
+                case "$2" in
+                  *mask.re)
+                    if [ "$_more" -lt 4 ]; then _more=4; fi
+                    if _fill="$(head -c $((_more - 4)) /dev/zero | tr "\\000" "|")" && printf "%s" "(?:$_fill)" >> "$2"; then return 0; fi ;;
+                  *) if head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi ;;
+                esac
                 cut_to "$2" "$_had"
                 return 1
               }
@@ -4936,6 +5117,14 @@ pipelines:
               place() {
                 set -eu
                 cd "$1"
+                if grep -qs "^encryption " .snapshots/.held; then
+                  echo "The data of this app is being moved into its encrypted volume, or is there already, so this deploy stopped and changed nothing. Merge the pull request that turns encryption on, and deploy that version." >&2
+                  exit 1
+                fi
+                if [ -f "$up/compose.yaml" ] && [ -f compose.yaml ] && [ ! -w compose.yaml ]; then
+                  echo "$1/compose.yaml is not the deploy user's, so this deploy stopped and changed nothing. OpsCrew leaves it that way when it moves the app's data into its encrypted volume: deploy the version that has encryption on. If you changed its owner yourself, give it back to the deploy user." >&2
+                  exit 1
+                fi
                 values=""
                 for f in .encrypted-env-names app.env; do
                   if [ ! -f "$up/$f" ]; then continue; fi
@@ -4948,8 +5137,13 @@ pipelines:
                     echo "$1/$f is a folder on the server, where this version has a file. Remove that folder, then run the deploy again." >&2
                     exit 1
                   fi
-                  if [ ! -f "$f" ]; then continue; fi
-                  if cmp -s "$up/$f" "$f"; then rm -f "$up/$f"; else chmod "$(mode_of "$f")" "$up/$f"; fi
+                  if [ -f "$f" ] && cmp -s "$up/$f" "$f"; then rm -f "$up/$f"; continue; fi
+                  case "$f" in */*) at="\${f%/*}" ;; *.env | mask.re) at="$f" ;; *) at=. ;; esac
+                  if [ -e "$at" ] && [ ! -w "$at" ]; then
+                    echo "The deploy user can not write $1/$at. Give it back to that user, then run the deploy again." >&2
+                    exit 1
+                  fi
+                  if [ -f "$f" ]; then chmod "$(mode_of "$f")" "$up/$f"; fi
                 done
                 longer=""
                 for new in "$up"/*.env "$up/mask.re"; do
@@ -5289,7 +5483,13 @@ pipelines:
               reserve() {
                 _had="$(size_of "$2")"
                 _more=$(($(size_of "$1") - _had))
-                if [ "$_more" -le 0 ] || head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi
+                if [ "$_more" -le 0 ]; then return 0; fi
+                case "$2" in
+                  *mask.re)
+                    if [ "$_more" -lt 4 ]; then _more=4; fi
+                    if _fill="$(head -c $((_more - 4)) /dev/zero | tr "\\000" "|")" && printf "%s" "(?:$_fill)" >> "$2"; then return 0; fi ;;
+                  *) if head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi ;;
+                esac
                 cut_to "$2" "$_had"
                 return 1
               }
@@ -5853,7 +6053,13 @@ jobs:
           reserve() {
             _had="$(size_of "$2")"
             _more=$(($(size_of "$1") - _had))
-            if [ "$_more" -le 0 ] || head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi
+            if [ "$_more" -le 0 ]; then return 0; fi
+            case "$2" in
+              *mask.re)
+                if [ "$_more" -lt 4 ]; then _more=4; fi
+                if _fill="$(head -c $((_more - 4)) /dev/zero | tr "\\000" "|")" && printf "%s" "(?:$_fill)" >> "$2"; then return 0; fi ;;
+              *) if head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi ;;
+            esac
             cut_to "$2" "$_had"
             return 1
           }
@@ -5865,6 +6071,14 @@ jobs:
           place() {
             set -eu
             cd "$1"
+            if grep -qs "^encryption " .snapshots/.held; then
+              echo "The data of this app is being moved into its encrypted volume, or is there already, so this deploy stopped and changed nothing. Merge the pull request that turns encryption on, and deploy that version." >&2
+              exit 1
+            fi
+            if [ -f "$up/compose.yaml" ] && [ -f compose.yaml ] && [ ! -w compose.yaml ]; then
+              echo "$1/compose.yaml is not the deploy user's, so this deploy stopped and changed nothing. OpsCrew leaves it that way when it moves the app's data into its encrypted volume: deploy the version that has encryption on. If you changed its owner yourself, give it back to the deploy user." >&2
+              exit 1
+            fi
             values=""
             for f in .encrypted-env-names app.env; do
               if [ ! -f "$up/$f" ]; then continue; fi
@@ -5877,8 +6091,13 @@ jobs:
                 echo "$1/$f is a folder on the server, where this version has a file. Remove that folder, then run the deploy again." >&2
                 exit 1
               fi
-              if [ ! -f "$f" ]; then continue; fi
-              if cmp -s "$up/$f" "$f"; then rm -f "$up/$f"; else chmod "$(mode_of "$f")" "$up/$f"; fi
+              if [ -f "$f" ] && cmp -s "$up/$f" "$f"; then rm -f "$up/$f"; continue; fi
+              case "$f" in */*) at="\${f%/*}" ;; *.env | mask.re) at="$f" ;; *) at=. ;; esac
+              if [ -e "$at" ] && [ ! -w "$at" ]; then
+                echo "The deploy user can not write $1/$at. Give it back to that user, then run the deploy again." >&2
+                exit 1
+              fi
+              if [ -f "$f" ]; then chmod "$(mode_of "$f")" "$up/$f"; fi
             done
             longer=""
             for new in "$up"/*.env "$up/mask.re"; do
@@ -6193,13 +6412,20 @@ jobs:
           set -u
           if [ ! -d "$APPS_DIR"/bot/.values.before ]; then exit 4; fi
           cd "$APPS_DIR"/bot || exit 1
+          if [ ! -s .values.before/run ]; then exit 4; fi
           if [ -z "\${1:-}" ] || [ "$(cat .values.before/run 2> /dev/null)" != "$1" ]; then exit 3; fi
           size_of() { echo $(($(wc -c < "$1"))); }
           cut_to() { dd if=/dev/null of="$1" bs=1 seek="$2" 2> /dev/null; }
           reserve() {
             _had="$(size_of "$2")"
             _more=$(($(size_of "$1") - _had))
-            if [ "$_more" -le 0 ] || head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi
+            if [ "$_more" -le 0 ]; then return 0; fi
+            case "$2" in
+              *mask.re)
+                if [ "$_more" -lt 4 ]; then _more=4; fi
+                if _fill="$(head -c $((_more - 4)) /dev/zero | tr "\\000" "|")" && printf "%s" "(?:$_fill)" >> "$2"; then return 0; fi ;;
+              *) if head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi ;;
+            esac
             cut_to "$2" "$_had"
             return 1
           }
@@ -6254,7 +6480,13 @@ jobs:
           reserve() {
             _had="$(size_of "$2")"
             _more=$(($(size_of "$1") - _had))
-            if [ "$_more" -le 0 ] || head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi
+            if [ "$_more" -le 0 ]; then return 0; fi
+            case "$2" in
+              *mask.re)
+                if [ "$_more" -lt 4 ]; then _more=4; fi
+                if _fill="$(head -c $((_more - 4)) /dev/zero | tr "\\000" "|")" && printf "%s" "(?:$_fill)" >> "$2"; then return 0; fi ;;
+              *) if head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi ;;
+            esac
             cut_to "$2" "$_had"
             return 1
           }
@@ -6875,7 +7107,13 @@ jobs:
           reserve() {
             _had="$(size_of "$2")"
             _more=$(($(size_of "$1") - _had))
-            if [ "$_more" -le 0 ] || head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi
+            if [ "$_more" -le 0 ]; then return 0; fi
+            case "$2" in
+              *mask.re)
+                if [ "$_more" -lt 4 ]; then _more=4; fi
+                if _fill="$(head -c $((_more - 4)) /dev/zero | tr "\\000" "|")" && printf "%s" "(?:$_fill)" >> "$2"; then return 0; fi ;;
+              *) if head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi ;;
+            esac
             cut_to "$2" "$_had"
             return 1
           }
@@ -6887,6 +7125,14 @@ jobs:
           place() {
             set -eu
             cd "$1"
+            if grep -qs "^encryption " .snapshots/.held; then
+              echo "The data of this app is being moved into its encrypted volume, or is there already, so this deploy stopped and changed nothing. Merge the pull request that turns encryption on, and deploy that version." >&2
+              exit 1
+            fi
+            if [ -f "$up/compose.yaml" ] && [ -f compose.yaml ] && [ ! -w compose.yaml ]; then
+              echo "$1/compose.yaml is not the deploy user's, so this deploy stopped and changed nothing. OpsCrew leaves it that way when it moves the app's data into its encrypted volume: deploy the version that has encryption on. If you changed its owner yourself, give it back to the deploy user." >&2
+              exit 1
+            fi
             values=""
             for f in .encrypted-env-names app.env; do
               if [ ! -f "$up/$f" ]; then continue; fi
@@ -6899,8 +7145,13 @@ jobs:
                 echo "$1/$f is a folder on the server, where this version has a file. Remove that folder, then run the deploy again." >&2
                 exit 1
               fi
-              if [ ! -f "$f" ]; then continue; fi
-              if cmp -s "$up/$f" "$f"; then rm -f "$up/$f"; else chmod "$(mode_of "$f")" "$up/$f"; fi
+              if [ -f "$f" ] && cmp -s "$up/$f" "$f"; then rm -f "$up/$f"; continue; fi
+              case "$f" in */*) at="\${f%/*}" ;; *.env | mask.re) at="$f" ;; *) at=. ;; esac
+              if [ -e "$at" ] && [ ! -w "$at" ]; then
+                echo "The deploy user can not write $1/$at. Give it back to that user, then run the deploy again." >&2
+                exit 1
+              fi
+              if [ -f "$f" ]; then chmod "$(mode_of "$f")" "$up/$f"; fi
             done
             longer=""
             for new in "$up"/*.env "$up/mask.re"; do
@@ -7192,13 +7443,20 @@ jobs:
           set -u
           if [ ! -d "$APPS_DIR"/bot/.values.before ]; then exit 4; fi
           cd "$APPS_DIR"/bot || exit 1
+          if [ ! -s .values.before/run ]; then exit 4; fi
           if [ -z "\${1:-}" ] || [ "$(cat .values.before/run 2> /dev/null)" != "$1" ]; then exit 3; fi
           size_of() { echo $(($(wc -c < "$1"))); }
           cut_to() { dd if=/dev/null of="$1" bs=1 seek="$2" 2> /dev/null; }
           reserve() {
             _had="$(size_of "$2")"
             _more=$(($(size_of "$1") - _had))
-            if [ "$_more" -le 0 ] || head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi
+            if [ "$_more" -le 0 ]; then return 0; fi
+            case "$2" in
+              *mask.re)
+                if [ "$_more" -lt 4 ]; then _more=4; fi
+                if _fill="$(head -c $((_more - 4)) /dev/zero | tr "\\000" "|")" && printf "%s" "(?:$_fill)" >> "$2"; then return 0; fi ;;
+              *) if head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi ;;
+            esac
             cut_to "$2" "$_had"
             return 1
           }
@@ -7253,7 +7511,13 @@ jobs:
           reserve() {
             _had="$(size_of "$2")"
             _more=$(($(size_of "$1") - _had))
-            if [ "$_more" -le 0 ] || head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi
+            if [ "$_more" -le 0 ]; then return 0; fi
+            case "$2" in
+              *mask.re)
+                if [ "$_more" -lt 4 ]; then _more=4; fi
+                if _fill="$(head -c $((_more - 4)) /dev/zero | tr "\\000" "|")" && printf "%s" "(?:$_fill)" >> "$2"; then return 0; fi ;;
+              *) if head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi ;;
+            esac
             cut_to "$2" "$_had"
             return 1
           }
@@ -7876,7 +8140,13 @@ jobs:
           reserve() {
             _had="$(size_of "$2")"
             _more=$(($(size_of "$1") - _had))
-            if [ "$_more" -le 0 ] || head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi
+            if [ "$_more" -le 0 ]; then return 0; fi
+            case "$2" in
+              *mask.re)
+                if [ "$_more" -lt 4 ]; then _more=4; fi
+                if _fill="$(head -c $((_more - 4)) /dev/zero | tr "\\000" "|")" && printf "%s" "(?:$_fill)" >> "$2"; then return 0; fi ;;
+              *) if head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi ;;
+            esac
             cut_to "$2" "$_had"
             return 1
           }
@@ -7888,6 +8158,14 @@ jobs:
           place() {
             set -eu
             cd "$1"
+            if grep -qs "^encryption " .snapshots/.held; then
+              echo "The data of this app is being moved into its encrypted volume, or is there already, so this deploy stopped and changed nothing. Merge the pull request that turns encryption on, and deploy that version." >&2
+              exit 1
+            fi
+            if [ -f "$up/compose.yaml" ] && [ -f compose.yaml ] && [ ! -w compose.yaml ]; then
+              echo "$1/compose.yaml is not the deploy user's, so this deploy stopped and changed nothing. OpsCrew leaves it that way when it moves the app's data into its encrypted volume: deploy the version that has encryption on. If you changed its owner yourself, give it back to the deploy user." >&2
+              exit 1
+            fi
             values=""
             for f in .encrypted-env-names app.env; do
               if [ ! -f "$up/$f" ]; then continue; fi
@@ -7900,8 +8178,13 @@ jobs:
                 echo "$1/$f is a folder on the server, where this version has a file. Remove that folder, then run the deploy again." >&2
                 exit 1
               fi
-              if [ ! -f "$f" ]; then continue; fi
-              if cmp -s "$up/$f" "$f"; then rm -f "$up/$f"; else chmod "$(mode_of "$f")" "$up/$f"; fi
+              if [ -f "$f" ] && cmp -s "$up/$f" "$f"; then rm -f "$up/$f"; continue; fi
+              case "$f" in */*) at="\${f%/*}" ;; *.env | mask.re) at="$f" ;; *) at=. ;; esac
+              if [ -e "$at" ] && [ ! -w "$at" ]; then
+                echo "The deploy user can not write $1/$at. Give it back to that user, then run the deploy again." >&2
+                exit 1
+              fi
+              if [ -f "$f" ]; then chmod "$(mode_of "$f")" "$up/$f"; fi
             done
             longer=""
             for new in "$up"/*.env "$up/mask.re"; do
@@ -8216,13 +8499,20 @@ jobs:
           set -u
           if [ ! -d "$APPS_DIR"/bot/.values.before ]; then exit 4; fi
           cd "$APPS_DIR"/bot || exit 1
+          if [ ! -s .values.before/run ]; then exit 4; fi
           if [ -z "\${1:-}" ] || [ "$(cat .values.before/run 2> /dev/null)" != "$1" ]; then exit 3; fi
           size_of() { echo $(($(wc -c < "$1"))); }
           cut_to() { dd if=/dev/null of="$1" bs=1 seek="$2" 2> /dev/null; }
           reserve() {
             _had="$(size_of "$2")"
             _more=$(($(size_of "$1") - _had))
-            if [ "$_more" -le 0 ] || head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi
+            if [ "$_more" -le 0 ]; then return 0; fi
+            case "$2" in
+              *mask.re)
+                if [ "$_more" -lt 4 ]; then _more=4; fi
+                if _fill="$(head -c $((_more - 4)) /dev/zero | tr "\\000" "|")" && printf "%s" "(?:$_fill)" >> "$2"; then return 0; fi ;;
+              *) if head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi ;;
+            esac
             cut_to "$2" "$_had"
             return 1
           }
@@ -8277,7 +8567,13 @@ jobs:
           reserve() {
             _had="$(size_of "$2")"
             _more=$(($(size_of "$1") - _had))
-            if [ "$_more" -le 0 ] || head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi
+            if [ "$_more" -le 0 ]; then return 0; fi
+            case "$2" in
+              *mask.re)
+                if [ "$_more" -lt 4 ]; then _more=4; fi
+                if _fill="$(head -c $((_more - 4)) /dev/zero | tr "\\000" "|")" && printf "%s" "(?:$_fill)" >> "$2"; then return 0; fi ;;
+              *) if head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi ;;
+            esac
             cut_to "$2" "$_had"
             return 1
           }
@@ -9176,7 +9472,13 @@ jobs:
           reserve() {
             _had="$(size_of "$2")"
             _more=$(($(size_of "$1") - _had))
-            if [ "$_more" -le 0 ] || head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi
+            if [ "$_more" -le 0 ]; then return 0; fi
+            case "$2" in
+              *mask.re)
+                if [ "$_more" -lt 4 ]; then _more=4; fi
+                if _fill="$(head -c $((_more - 4)) /dev/zero | tr "\\000" "|")" && printf "%s" "(?:$_fill)" >> "$2"; then return 0; fi ;;
+              *) if head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi ;;
+            esac
             cut_to "$2" "$_had"
             return 1
           }
@@ -9188,6 +9490,14 @@ jobs:
           place() {
             set -eu
             cd "$1"
+            if grep -qs "^encryption " .snapshots/.held; then
+              echo "The data of this app is being moved into its encrypted volume, or is there already, so this deploy stopped and changed nothing. Merge the pull request that turns encryption on, and deploy that version." >&2
+              exit 1
+            fi
+            if [ -f "$up/compose.yaml" ] && [ -f compose.yaml ] && [ ! -w compose.yaml ]; then
+              echo "$1/compose.yaml is not the deploy user's, so this deploy stopped and changed nothing. OpsCrew leaves it that way when it moves the app's data into its encrypted volume: deploy the version that has encryption on. If you changed its owner yourself, give it back to the deploy user." >&2
+              exit 1
+            fi
             values=""
             for f in .encrypted-env-names app.env; do
               if [ ! -f "$up/$f" ]; then continue; fi
@@ -9200,8 +9510,13 @@ jobs:
                 echo "$1/$f is a folder on the server, where this version has a file. Remove that folder, then run the deploy again." >&2
                 exit 1
               fi
-              if [ ! -f "$f" ]; then continue; fi
-              if cmp -s "$up/$f" "$f"; then rm -f "$up/$f"; else chmod "$(mode_of "$f")" "$up/$f"; fi
+              if [ -f "$f" ] && cmp -s "$up/$f" "$f"; then rm -f "$up/$f"; continue; fi
+              case "$f" in */*) at="\${f%/*}" ;; *.env | mask.re) at="$f" ;; *) at=. ;; esac
+              if [ -e "$at" ] && [ ! -w "$at" ]; then
+                echo "The deploy user can not write $1/$at. Give it back to that user, then run the deploy again." >&2
+                exit 1
+              fi
+              if [ -f "$f" ]; then chmod "$(mode_of "$f")" "$up/$f"; fi
             done
             longer=""
             for new in "$up"/*.env "$up/mask.re"; do
@@ -9493,13 +9808,20 @@ jobs:
           set -u
           if [ ! -d "$APPS_DIR"/bot/.values.before ]; then exit 4; fi
           cd "$APPS_DIR"/bot || exit 1
+          if [ ! -s .values.before/run ]; then exit 4; fi
           if [ -z "\${1:-}" ] || [ "$(cat .values.before/run 2> /dev/null)" != "$1" ]; then exit 3; fi
           size_of() { echo $(($(wc -c < "$1"))); }
           cut_to() { dd if=/dev/null of="$1" bs=1 seek="$2" 2> /dev/null; }
           reserve() {
             _had="$(size_of "$2")"
             _more=$(($(size_of "$1") - _had))
-            if [ "$_more" -le 0 ] || head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi
+            if [ "$_more" -le 0 ]; then return 0; fi
+            case "$2" in
+              *mask.re)
+                if [ "$_more" -lt 4 ]; then _more=4; fi
+                if _fill="$(head -c $((_more - 4)) /dev/zero | tr "\\000" "|")" && printf "%s" "(?:$_fill)" >> "$2"; then return 0; fi ;;
+              *) if head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi ;;
+            esac
             cut_to "$2" "$_had"
             return 1
           }
@@ -9554,7 +9876,13 @@ jobs:
           reserve() {
             _had="$(size_of "$2")"
             _more=$(($(size_of "$1") - _had))
-            if [ "$_more" -le 0 ] || head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi
+            if [ "$_more" -le 0 ]; then return 0; fi
+            case "$2" in
+              *mask.re)
+                if [ "$_more" -lt 4 ]; then _more=4; fi
+                if _fill="$(head -c $((_more - 4)) /dev/zero | tr "\\000" "|")" && printf "%s" "(?:$_fill)" >> "$2"; then return 0; fi ;;
+              *) if head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi ;;
+            esac
             cut_to "$2" "$_had"
             return 1
           }
@@ -10187,7 +10515,13 @@ deploy:
       reserve() {
         _had="$(size_of "$2")"
         _more=$(($(size_of "$1") - _had))
-        if [ "$_more" -le 0 ] || head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi
+        if [ "$_more" -le 0 ]; then return 0; fi
+        case "$2" in
+          *mask.re)
+            if [ "$_more" -lt 4 ]; then _more=4; fi
+            if _fill="$(head -c $((_more - 4)) /dev/zero | tr "\\000" "|")" && printf "%s" "(?:$_fill)" >> "$2"; then return 0; fi ;;
+          *) if head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi ;;
+        esac
         cut_to "$2" "$_had"
         return 1
       }
@@ -10199,6 +10533,14 @@ deploy:
       place() {
         set -eu
         cd "$1"
+        if grep -qs "^encryption " .snapshots/.held; then
+          echo "The data of this app is being moved into its encrypted volume, or is there already, so this deploy stopped and changed nothing. Merge the pull request that turns encryption on, and deploy that version." >&2
+          exit 1
+        fi
+        if [ -f "$up/compose.yaml" ] && [ -f compose.yaml ] && [ ! -w compose.yaml ]; then
+          echo "$1/compose.yaml is not the deploy user's, so this deploy stopped and changed nothing. OpsCrew leaves it that way when it moves the app's data into its encrypted volume: deploy the version that has encryption on. If you changed its owner yourself, give it back to the deploy user." >&2
+          exit 1
+        fi
         values=""
         for f in .encrypted-env-names app.env; do
           if [ ! -f "$up/$f" ]; then continue; fi
@@ -10211,8 +10553,13 @@ deploy:
             echo "$1/$f is a folder on the server, where this version has a file. Remove that folder, then run the deploy again." >&2
             exit 1
           fi
-          if [ ! -f "$f" ]; then continue; fi
-          if cmp -s "$up/$f" "$f"; then rm -f "$up/$f"; else chmod "$(mode_of "$f")" "$up/$f"; fi
+          if [ -f "$f" ] && cmp -s "$up/$f" "$f"; then rm -f "$up/$f"; continue; fi
+          case "$f" in */*) at="\${f%/*}" ;; *.env | mask.re) at="$f" ;; *) at=. ;; esac
+          if [ -e "$at" ] && [ ! -w "$at" ]; then
+            echo "The deploy user can not write $1/$at. Give it back to that user, then run the deploy again." >&2
+            exit 1
+          fi
+          if [ -f "$f" ]; then chmod "$(mode_of "$f")" "$up/$f"; fi
         done
         longer=""
         for new in "$up"/*.env "$up/mask.re"; do
@@ -10535,7 +10882,13 @@ deploy:
       reserve() {
         _had="$(size_of "$2")"
         _more=$(($(size_of "$1") - _had))
-        if [ "$_more" -le 0 ] || head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi
+        if [ "$_more" -le 0 ]; then return 0; fi
+        case "$2" in
+          *mask.re)
+            if [ "$_more" -lt 4 ]; then _more=4; fi
+            if _fill="$(head -c $((_more - 4)) /dev/zero | tr "\\000" "|")" && printf "%s" "(?:$_fill)" >> "$2"; then return 0; fi ;;
+          *) if head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi ;;
+        esac
         cut_to "$2" "$_had"
         return 1
       }
@@ -10731,7 +11084,13 @@ rollback:
       reserve() {
         _had="$(size_of "$2")"
         _more=$(($(size_of "$1") - _had))
-        if [ "$_more" -le 0 ] || head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi
+        if [ "$_more" -le 0 ]; then return 0; fi
+        case "$2" in
+          *mask.re)
+            if [ "$_more" -lt 4 ]; then _more=4; fi
+            if _fill="$(head -c $((_more - 4)) /dev/zero | tr "\\000" "|")" && printf "%s" "(?:$_fill)" >> "$2"; then return 0; fi ;;
+          *) if head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi ;;
+        esac
         cut_to "$2" "$_had"
         return 1
       }
@@ -10743,6 +11102,14 @@ rollback:
       place() {
         set -eu
         cd "$1"
+        if grep -qs "^encryption " .snapshots/.held; then
+          echo "The data of this app is being moved into its encrypted volume, or is there already, so this deploy stopped and changed nothing. Merge the pull request that turns encryption on, and deploy that version." >&2
+          exit 1
+        fi
+        if [ -f "$up/compose.yaml" ] && [ -f compose.yaml ] && [ ! -w compose.yaml ]; then
+          echo "$1/compose.yaml is not the deploy user's, so this deploy stopped and changed nothing. OpsCrew leaves it that way when it moves the app's data into its encrypted volume: deploy the version that has encryption on. If you changed its owner yourself, give it back to the deploy user." >&2
+          exit 1
+        fi
         values=""
         for f in .encrypted-env-names app.env; do
           if [ ! -f "$up/$f" ]; then continue; fi
@@ -10755,8 +11122,13 @@ rollback:
             echo "$1/$f is a folder on the server, where this version has a file. Remove that folder, then run the deploy again." >&2
             exit 1
           fi
-          if [ ! -f "$f" ]; then continue; fi
-          if cmp -s "$up/$f" "$f"; then rm -f "$up/$f"; else chmod "$(mode_of "$f")" "$up/$f"; fi
+          if [ -f "$f" ] && cmp -s "$up/$f" "$f"; then rm -f "$up/$f"; continue; fi
+          case "$f" in */*) at="\${f%/*}" ;; *.env | mask.re) at="$f" ;; *) at=. ;; esac
+          if [ -e "$at" ] && [ ! -w "$at" ]; then
+            echo "The deploy user can not write $1/$at. Give it back to that user, then run the deploy again." >&2
+            exit 1
+          fi
+          if [ -f "$f" ]; then chmod "$(mode_of "$f")" "$up/$f"; fi
         done
         longer=""
         for new in "$up"/*.env "$up/mask.re"; do
@@ -11079,7 +11451,13 @@ rollback:
       reserve() {
         _had="$(size_of "$2")"
         _more=$(($(size_of "$1") - _had))
-        if [ "$_more" -le 0 ] || head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi
+        if [ "$_more" -le 0 ]; then return 0; fi
+        case "$2" in
+          *mask.re)
+            if [ "$_more" -lt 4 ]; then _more=4; fi
+            if _fill="$(head -c $((_more - 4)) /dev/zero | tr "\\000" "|")" && printf "%s" "(?:$_fill)" >> "$2"; then return 0; fi ;;
+          *) if head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi ;;
+        esac
         cut_to "$2" "$_had"
         return 1
       }
@@ -11492,7 +11870,13 @@ deploy:
       reserve() {
         _had="$(size_of "$2")"
         _more=$(($(size_of "$1") - _had))
-        if [ "$_more" -le 0 ] || head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi
+        if [ "$_more" -le 0 ]; then return 0; fi
+        case "$2" in
+          *mask.re)
+            if [ "$_more" -lt 4 ]; then _more=4; fi
+            if _fill="$(head -c $((_more - 4)) /dev/zero | tr "\\000" "|")" && printf "%s" "(?:$_fill)" >> "$2"; then return 0; fi ;;
+          *) if head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi ;;
+        esac
         cut_to "$2" "$_had"
         return 1
       }
@@ -11504,6 +11888,14 @@ deploy:
       place() {
         set -eu
         cd "$1"
+        if grep -qs "^encryption " .snapshots/.held; then
+          echo "The data of this app is being moved into its encrypted volume, or is there already, so this deploy stopped and changed nothing. Merge the pull request that turns encryption on, and deploy that version." >&2
+          exit 1
+        fi
+        if [ -f "$up/compose.yaml" ] && [ -f compose.yaml ] && [ ! -w compose.yaml ]; then
+          echo "$1/compose.yaml is not the deploy user's, so this deploy stopped and changed nothing. OpsCrew leaves it that way when it moves the app's data into its encrypted volume: deploy the version that has encryption on. If you changed its owner yourself, give it back to the deploy user." >&2
+          exit 1
+        fi
         values=""
         for f in .encrypted-env-names app.env; do
           if [ ! -f "$up/$f" ]; then continue; fi
@@ -11516,8 +11908,13 @@ deploy:
             echo "$1/$f is a folder on the server, where this version has a file. Remove that folder, then run the deploy again." >&2
             exit 1
           fi
-          if [ ! -f "$f" ]; then continue; fi
-          if cmp -s "$up/$f" "$f"; then rm -f "$up/$f"; else chmod "$(mode_of "$f")" "$up/$f"; fi
+          if [ -f "$f" ] && cmp -s "$up/$f" "$f"; then rm -f "$up/$f"; continue; fi
+          case "$f" in */*) at="\${f%/*}" ;; *.env | mask.re) at="$f" ;; *) at=. ;; esac
+          if [ -e "$at" ] && [ ! -w "$at" ]; then
+            echo "The deploy user can not write $1/$at. Give it back to that user, then run the deploy again." >&2
+            exit 1
+          fi
+          if [ -f "$f" ]; then chmod "$(mode_of "$f")" "$up/$f"; fi
         done
         longer=""
         for new in "$up"/*.env "$up/mask.re"; do
@@ -11817,7 +12214,13 @@ deploy:
       reserve() {
         _had="$(size_of "$2")"
         _more=$(($(size_of "$1") - _had))
-        if [ "$_more" -le 0 ] || head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi
+        if [ "$_more" -le 0 ]; then return 0; fi
+        case "$2" in
+          *mask.re)
+            if [ "$_more" -lt 4 ]; then _more=4; fi
+            if _fill="$(head -c $((_more - 4)) /dev/zero | tr "\\000" "|")" && printf "%s" "(?:$_fill)" >> "$2"; then return 0; fi ;;
+          *) if head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi ;;
+        esac
         cut_to "$2" "$_had"
         return 1
       }
@@ -11992,7 +12395,13 @@ rollback:
       reserve() {
         _had="$(size_of "$2")"
         _more=$(($(size_of "$1") - _had))
-        if [ "$_more" -le 0 ] || head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi
+        if [ "$_more" -le 0 ]; then return 0; fi
+        case "$2" in
+          *mask.re)
+            if [ "$_more" -lt 4 ]; then _more=4; fi
+            if _fill="$(head -c $((_more - 4)) /dev/zero | tr "\\000" "|")" && printf "%s" "(?:$_fill)" >> "$2"; then return 0; fi ;;
+          *) if head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi ;;
+        esac
         cut_to "$2" "$_had"
         return 1
       }
@@ -12004,6 +12413,14 @@ rollback:
       place() {
         set -eu
         cd "$1"
+        if grep -qs "^encryption " .snapshots/.held; then
+          echo "The data of this app is being moved into its encrypted volume, or is there already, so this deploy stopped and changed nothing. Merge the pull request that turns encryption on, and deploy that version." >&2
+          exit 1
+        fi
+        if [ -f "$up/compose.yaml" ] && [ -f compose.yaml ] && [ ! -w compose.yaml ]; then
+          echo "$1/compose.yaml is not the deploy user's, so this deploy stopped and changed nothing. OpsCrew leaves it that way when it moves the app's data into its encrypted volume: deploy the version that has encryption on. If you changed its owner yourself, give it back to the deploy user." >&2
+          exit 1
+        fi
         values=""
         for f in .encrypted-env-names app.env; do
           if [ ! -f "$up/$f" ]; then continue; fi
@@ -12016,8 +12433,13 @@ rollback:
             echo "$1/$f is a folder on the server, where this version has a file. Remove that folder, then run the deploy again." >&2
             exit 1
           fi
-          if [ ! -f "$f" ]; then continue; fi
-          if cmp -s "$up/$f" "$f"; then rm -f "$up/$f"; else chmod "$(mode_of "$f")" "$up/$f"; fi
+          if [ -f "$f" ] && cmp -s "$up/$f" "$f"; then rm -f "$up/$f"; continue; fi
+          case "$f" in */*) at="\${f%/*}" ;; *.env | mask.re) at="$f" ;; *) at=. ;; esac
+          if [ -e "$at" ] && [ ! -w "$at" ]; then
+            echo "The deploy user can not write $1/$at. Give it back to that user, then run the deploy again." >&2
+            exit 1
+          fi
+          if [ -f "$f" ]; then chmod "$(mode_of "$f")" "$up/$f"; fi
         done
         longer=""
         for new in "$up"/*.env "$up/mask.re"; do
@@ -12317,7 +12739,13 @@ rollback:
       reserve() {
         _had="$(size_of "$2")"
         _more=$(($(size_of "$1") - _had))
-        if [ "$_more" -le 0 ] || head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi
+        if [ "$_more" -le 0 ]; then return 0; fi
+        case "$2" in
+          *mask.re)
+            if [ "$_more" -lt 4 ]; then _more=4; fi
+            if _fill="$(head -c $((_more - 4)) /dev/zero | tr "\\000" "|")" && printf "%s" "(?:$_fill)" >> "$2"; then return 0; fi ;;
+          *) if head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi ;;
+        esac
         cut_to "$2" "$_had"
         return 1
       }
@@ -12821,7 +13249,13 @@ cut_to() { dd if=/dev/null of="$1" bs=1 seek="$2" 2> /dev/null; }
 reserve() {
   _had="$(size_of "$2")"
   _more=$(($(size_of "$1") - _had))
-  if [ "$_more" -le 0 ] || head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi
+  if [ "$_more" -le 0 ]; then return 0; fi
+  case "$2" in
+    *mask.re)
+      if [ "$_more" -lt 4 ]; then _more=4; fi
+      if _fill="$(head -c $((_more - 4)) /dev/zero | tr "\\000" "|")" && printf "%s" "(?:$_fill)" >> "$2"; then return 0; fi ;;
+    *) if head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi ;;
+  esac
   cut_to "$2" "$_had"
   return 1
 }
@@ -13143,7 +13577,13 @@ cut_to() { dd if=/dev/null of="$1" bs=1 seek="$2" 2> /dev/null; }
 reserve() {
   _had="$(size_of "$2")"
   _more=$(($(size_of "$1") - _had))
-  if [ "$_more" -le 0 ] || head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi
+  if [ "$_more" -le 0 ]; then return 0; fi
+  case "$2" in
+    *mask.re)
+      if [ "$_more" -lt 4 ]; then _more=4; fi
+      if _fill="$(head -c $((_more - 4)) /dev/zero | tr "\\000" "|")" && printf "%s" "(?:$_fill)" >> "$2"; then return 0; fi ;;
+    *) if head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi ;;
+  esac
   cut_to "$2" "$_had"
   return 1
 }

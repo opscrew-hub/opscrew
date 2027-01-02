@@ -86,7 +86,7 @@ import {
   createdEnvFiles,
   createdServices,
 } from "./created";
-import { composeTakeOver, cryptDataMovedStep, cryptUnlockStep } from "./crypt-unlock";
+import { cryptDataMovedStep, cryptUnlockStep } from "./crypt-unlock";
 import { deployJobName } from "./deploy-job";
 import {
   envFileValues,
@@ -937,8 +937,8 @@ function uploadLines(dir: string, on: On, machine: string, tls?: string): string
 }
 
 /** The end of a step's upload: all of it in place ({@link uploadPlace}). */
-function placeLines(dir: string, on: On): string[] {
-  return uploadPlace(dir, on).map((line) => `    ${line}`);
+function placeLines(plan: DeployPlan, dir: string, on: On): string[] {
+  return uploadPlace(plan, dir, on).map((line) => `    ${line}`);
 }
 
 /** {@link maskFileWrite} into a step's upload. */
@@ -1660,7 +1660,6 @@ function sshDeploy(plan: DeployPlan, ctx: RuntimeContext, upload: Upload): Deplo
       : []),
     ...uploadLines(dir, OVER_SSH, APP_SERVER_WORDS, `${EDGE_DIR}/tls/${plan.app.name}`),
     ...putFilesLines(plan, dir, OVER_SSH),
-    ...composeTakeOver(plan, dir, OVER_SSH).map((line) => `    ${line}`),
     `    ${orUploadFailed(`scp -r "\${ssh_opts[@]}" ${upload.files.join(" ")} "deploy@\${HOST}:${uploadDir(dir)}/"`)}`,
     ...envFileWrites(upload.envFiles, dir, OVER_SSH, plan),
     ...(upload.serverAgent === "on"
@@ -1680,7 +1679,7 @@ function sshDeploy(plan: DeployPlan, ctx: RuntimeContext, upload: Upload): Deplo
       : []),
     ...snapshotUpload(plan, APP_SERVER, dir, OVER_SSH),
     ...(linuxGsmOf(plan) === undefined ? [keepValuesLine(dir, OVER_SSH, plan)] : []),
-    ...placeLines(dir, OVER_SSH),
+    ...placeLines(plan, dir, OVER_SSH),
     ...encryptedEnvNamesRemoval(plan, dir).map((removal) => `    ${OVER_SSH(removal)}`),
   ];
   return {
@@ -2283,7 +2282,7 @@ function extraServerSteps(
         ...mask,
         ...snapshotUpload(plan, server.name, dir, OVER_SSH),
         ...(isCopy ? [keepValuesLine(dir, OVER_SSH, plan)] : []),
-        ...placeLines(dir, OVER_SSH),
+        ...placeLines(plan, dir, OVER_SSH),
         release
           ? withRelease
           : isCopy
@@ -2334,7 +2333,7 @@ function extraServerSteps(
         ...uploadLines(dir, OVER_SSH, `the server ${server.name}`),
         ...envFileWrites(offsite, dir, OVER_SSH),
         ...upload,
-        ...placeLines(dir, OVER_SSH),
+        ...placeLines(plan, dir, OVER_SSH),
         release ? withRelease : `    ssh "\${ssh_opts[@]}" "deploy@\${HOST}" sh -s <<'REMOTE'`,
         ...remote(storageServerCommands(plan, server.name, release)),
       ];
@@ -2416,7 +2415,7 @@ function copyPrepullSteps(
             ...envFileWrites(envFiles, dir, OVER_SSH, plan),
             ...mask,
             keepValuesLine(dir, OVER_SSH, plan),
-            ...placeLines(dir, OVER_SSH),
+            ...placeLines(plan, dir, OVER_SSH),
           ]),
       `    printf '%s\\n' "$REGISTRY_TOKEN" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" "DOCKER_CONFIG=${dockerConfig(plan)} docker login ghcr.io -u '\${GITHUB_ACTOR}' --password-stdin"`,
       `    ssh "\${ssh_opts[@]}" "deploy@\${HOST}" sh -s -- "$IMAGE" <<'REMOTE'`,
@@ -2680,7 +2679,6 @@ function localDeploy(plan: DeployPlan, upload: Upload): Deploy {
       : []),
     ...uploadLines('"$dir"', HERE, machine, '"$tls"'),
     ...putFilesLines(plan, '"$dir"', HERE),
-    ...composeTakeOver(plan, '"$dir"', HERE).map((line) => `    ${line}`),
     `    ${orUploadFailed(`cp -r ${upload.files.join(" ")} ${uploadDir('"$dir"')}/`)}`,
     ...envFileWrites(upload.envFiles, '"$dir"', HERE, plan),
     ...(upload.serverAgent === "on"
@@ -2693,7 +2691,7 @@ function localDeploy(plan: DeployPlan, upload: Upload): Deploy {
     ...(upload.edgeFiles.basicAuth === true ? basicAuthUpload(plan, '"$tls"', HERE) : []),
     ...snapshotUpload(plan, APP_SERVER, '"$dir"', HERE),
     ...(linuxGsmOf(plan) === undefined ? [keepValuesLine('"$dir"', HERE, plan)] : []),
-    ...placeLines('"$dir"', HERE),
+    ...placeLines(plan, '"$dir"', HERE),
     ...encryptedEnvNamesRemoval(plan, '"$dir"').map((removal) => `    ${HERE(removal)}`),
   ];
   return {

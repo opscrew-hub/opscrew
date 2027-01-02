@@ -26,7 +26,6 @@ import { shellQuote } from "../runtime/services";
 import { runtimeDir } from "../runtime-dir";
 import { tunnelMode } from "../tunnel";
 import { agentConnectionLines, agentUploadLines, agentVariables, withRunId } from "./agent";
-import { composeTakeOver } from "./crypt-unlock";
 import { storedDeployValues } from "./deploy-values";
 import { COMMIT_LABEL, pipelineDeployedLines, sayNotDeployed, saysDeployed } from "./deployed-line";
 import {
@@ -690,11 +689,10 @@ export function serverSteps(
     tls: `${EDGE_DIR}/tls/${plan.app.name}`,
   }).join("\n");
   const placed = [
-    uploadPlace(targetDir, onTarget).join("\n"),
+    uploadPlace(plan, targetDir, onTarget).join("\n"),
     ...encryptedEnvNamesRemoval(plan, targetDir).map(onTarget),
   ];
   const upload = [
-    ...composeTakeOver(plan, targetDir, onTarget),
     orUploadFailed(
       onServer
         ? `cp -r ${uploadPaths.map(shellQuote).join(" ")} ${shellQuote(`${uploadDir(targetDir)}/`)}`

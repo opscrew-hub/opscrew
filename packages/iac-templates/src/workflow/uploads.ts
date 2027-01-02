@@ -14,7 +14,9 @@
  * - What a run that was cut off left in {@link UPLOAD_DIR} goes with the next upload, and nothing
  *   reads it.
  */
+import type { DeployPlan } from "@opscrew/plan-schema";
 import { shellQuote } from "../runtime/services";
+import { composeGuard } from "./crypt-unlock";
 import { ENCRYPTED_ENV_NAMES_FILE } from "./encrypted-env";
 import type { On } from "./env-files";
 import { UPLOAD_DIR, uploadDir } from "./shared";
@@ -25,8 +27,10 @@ const NO_ROOM_KB = 1024;
 
 /**
  * `put_over <new> <old>` (POSIX sh) gives the file `<old>` the text of `<new>` without making
- * another file of it. It takes the room first, as line ends after the old text, so a full disk
- * leaves `<old>` as it was (it then returns 1). `reserve` and `write_over` are its two halves.
+ * another file of it. It takes the room first, so a full disk leaves `<old>` as it was (it then
+ * returns 1): as line ends after the old text, and in `mask.re` as a group that matches nothing
+ * more, since Grafana Alloy may read the file meanwhile, or after the machine died there. `reserve`
+ * and `write_over` are its two halves.
  */
 export const PUT_OVER: readonly string[] = [
   'size_of() { echo $(($(wc -c < "$1"))); }',
@@ -34,7 +38,13 @@ export const PUT_OVER: readonly string[] = [
   "reserve() {",
   '  _had="$(size_of "$2")"',
   '  _more=$(($(size_of "$1") - _had))',
-  '  if [ "$_more" -le 0 ] || head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi',
+  '  if [ "$_more" -le 0 ]; then return 0; fi',
+  '  case "$2" in',
+  "    *mask.re)",
+  '      if [ "$_more" -lt 4 ]; then _more=4; fi',
+  '      if _fill="$(head -c $((_more - 4)) /dev/zero | tr "\\000" "|")" && printf "%s" "(?:$_fill)" >> "$2"; then return 0; fi ;;',
+  '    *) if head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi ;;',
+  "  esac",
   '  cut_to "$2" "$_had"',
   "  return 1",
   "}",
@@ -48,8 +58,12 @@ export const PUT_OVER: readonly string[] = [
  * it replaces beside it as `app.env.previous` (and the names of the decrypted values likewise), or
  * takes an older one away when there is none, so a rollback puts back the values the running
  * containers have; the last switch's marker goes, as no container runs the new values yet.
+ *
+ * It stops first where the files must not change: while the app's data moves into its encrypted
+ * volume or out of it ({@link composeGuard}), and at a `compose.yaml` the deploy user can't write,
+ * which is how that move keeps an older version's file out. A rename would go over it.
  */
-function placeScript(): string[] {
+function placeScript(plan: DeployPlan): string[] {
   const names = ENCRYPTED_ENV_NAMES_FILE;
   return [
     ...PUT_OVER,
@@ -59,6 +73,11 @@ function placeScript(): string[] {
     "place() {",
     "  set -eu",
     '  cd "$1"',
+    ...composeGuard(plan).map((line) => `  ${line}`),
+    '  if [ -f "$up/compose.yaml" ] && [ -f compose.yaml ] && [ ! -w compose.yaml ]; then',
+    "    echo \"$1/compose.yaml is not the deploy user's, so this deploy stopped and changed nothing. OpsCrew leaves it that way when it moves the app's data into its encrypted volume: deploy the version that has encryption on. If you changed its owner yourself, give it back to the deploy user.\" >&2",
+    "    exit 1",
+    "  fi",
     '  values=""',
     `  for f in ${names} app.env; do`,
     '    if [ ! -f "$up/$f" ]; then continue; fi',
@@ -71,8 +90,14 @@ function placeScript(): string[] {
     '      echo "$1/$f is a folder on the server, where this version has a file. Remove that folder, then run the deploy again." >&2',
     "      exit 1",
     "    fi",
-    '    if [ ! -f "$f" ]; then continue; fi',
-    '    if cmp -s "$up/$f" "$f"; then rm -f "$up/$f"; else chmod "$(mode_of "$f")" "$up/$f"; fi',
+    '    if [ -f "$f" ] && cmp -s "$up/$f" "$f"; then rm -f "$up/$f"; continue; fi',
+    // What the file is renamed into, or written in.
+    '    case "$f" in */*) at="${f%/*}" ;; *.env | mask.re) at="$f" ;; *) at=. ;; esac',
+    '    if [ -e "$at" ] && [ ! -w "$at" ]; then',
+    '      echo "The deploy user can not write $1/$at. Give it back to that user, then run the deploy again." >&2',
+    "      exit 1",
+    "    fi",
+    '    if [ -f "$f" ]; then chmod "$(mode_of "$f")" "$up/$f"; fi',
     "  done",
     '  longer=""',
     '  for new in "$up"/*.env "$up/mask.re"; do',
@@ -150,6 +175,6 @@ export function orUploadFailed(line: string): string {
 }
 
 /** The script lines after an upload: everything in place at once, or nothing ({@link placeScript}). */
-export function uploadPlace(dir: string, on: On): string[] {
-  return [orUploadFailed(`${on(`sh -s -- ${dir}`)} <<'PLACE'`), ...placeScript(), "PLACE"];
+export function uploadPlace(plan: DeployPlan, dir: string, on: On): string[] {
+  return [orUploadFailed(`${on(`sh -s -- ${dir}`)} <<'PLACE'`), ...placeScript(plan), "PLACE"];
 }

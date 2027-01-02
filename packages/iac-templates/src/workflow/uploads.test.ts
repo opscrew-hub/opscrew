@@ -2,6 +2,7 @@
 // #789: a deploy's upload is put in place whole or not at all. The real scripts on a disk that
 // fills up are in uploads.docker.test.ts.
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -145,18 +146,68 @@ describe.skipIf(!shWorks())("putting an upload in place", () => {
   });
 
   it("gives back the room it took when the last file finds none, and changes nothing", () => {
-    // `tr` writes the room of each longer file; the third finds the disk full.
+    // `tr` writes the room of each longer file; the second finds the disk full.
     fakeBin(work, {
-      tr: '#!/bin/sh\necho x >> "$WORK/calls"\nif [ "$(wc -l < "$WORK/calls")" -lt 3 ]; then exec /usr/bin/tr "$@"; fi\nhead -c 4\necho "tr: No space left on device" >&2\nexit 1',
+      tr: '#!/bin/sh\necho x >> "$WORK/calls"\nif [ "$(wc -l < "$WORK/calls")" -lt 2 ]; then exec /usr/bin/tr "$@"; fi\nhead -c 4\necho "tr: No space left on device" >&2\nexit 1',
     });
     const before = all();
     const { status } = put(NEW);
     expect(status).toBe(1);
-    expect(readFileSync(join(work, "calls"), "utf8")).toBe("x\nx\nx\n");
+    expect(readFileSync(join(work, "calls"), "utf8")).toBe("x\nx\n");
     const after = all();
     for (const name of Object.keys(after)) if (name.startsWith(".upload/")) delete after[name];
     expect(after).toEqual(before);
   });
+
+  it("keeps the masking expression working while it takes the room for a longer one", () => {
+    for (const mask of ["(a much longer new value)", "(newer)", "(olds)"]) {
+      write(join(app, "mask.re"), "(old)");
+      // The machine dies once the room is taken, before any new text.
+      expect(put({ ...NEW, "mask.re": mask }, "", "for f in $values; do").status).toBe(1);
+      const padded = read("mask.re");
+      expect(padded.length).toBeGreaterThanOrEqual(mask.length);
+      expect(padded).toMatch(/^\(old\)\(\?:\|*\)$/);
+      expect("an old key".replace(new RegExp(padded, "g"), (_, value) => `<${value}>`)).toBe(
+        "an <old> key",
+      );
+      expect(put({ "mask.re": mask }).status).toBe(0);
+      expect(read("mask.re")).toBe(mask);
+    }
+  });
+
+  it("stops while the app's data moves into its encrypted volume, and changes nothing", () => {
+    write(join(app, ".snapshots/.held"), "encryption 2027-01-01T00:00:00Z\n");
+    const before = all();
+    const { status, output } = put(NEW);
+    expect(status).toBe(1);
+    expect(output).toContain("is being moved into its encrypted volume");
+    for (const [name, text] of Object.entries(before)) expect(read(name), name).toBe(text);
+    expect(existsSync(join(app, "app.env.previous"))).toBe(false);
+  });
+
+  // Root can write everything.
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "stops at what the deploy user can't write, and changes nothing",
+    () => {
+      const before = all();
+      for (const [path, said] of [
+        ["compose.yaml", "/compose.yaml is not the deploy user's"],
+        ["services/db", "can not write"],
+        ["db.env", "can not write"],
+      ] as const) {
+        const { mode } = statSync(join(app, path));
+        chmodSync(join(app, path), mode & 0o555);
+        const { status, output } = put(
+          path === "services/db" ? { ...NEW, "services/db/my.cnf": "new\n" } : NEW,
+        );
+        chmodSync(join(app, path), mode & 0o777);
+        expect(status, path).toBe(1);
+        expect(output).toContain(said);
+        for (const [name, text] of Object.entries(before)) expect(read(name), path).toBe(text);
+        expect(existsSync(join(app, "new.sh")), path).toBe(false);
+      }
+    },
+  );
 
   it("names a folder that is where the version has a file, and changes nothing", () => {
     mkdirSync(join(app, "new.sh"));
