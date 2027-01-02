@@ -87,7 +87,7 @@ export function requireNetworkInterface(iface: string): void {
 }
 
 /** True for a dotted IPv4 address in canonical form, such as `10.200.4.2`. */
-function isIpv4(text: string): boolean {
+export function isIpv4(text: string): boolean {
   return /^\d{1,3}(?:\.\d{1,3}){3}$/.test(text) && canonicalIpv4Cidr(text) === text;
 }
 

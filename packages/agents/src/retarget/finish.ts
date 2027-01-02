@@ -1,6 +1,7 @@
 import { rm } from "node:fs/promises";
 import { isUserFacingError, listText, lowerFirst, OpsCrewError, upperFirst } from "@opscrew/core";
 import {
+  type DeployPlan,
   type DeployTarget,
   isCloudProvider,
   isServerlessTarget,
@@ -165,6 +166,23 @@ export async function deleteOldDeployBranch(
   if (deleted) return undefined;
   const branch = deployBranchOf(plan);
   return `The branch ${branch} of ${github.owner}/${github.repo}, from which your Portainer built the app's stack: delete it on GitHub (or with \`git push origin --delete ${branch}\`).`;
+}
+
+/**
+ * The programs that watched the app from the lost server and that a move doesn't put on the new one:
+ * they start last, once the new server serves, and go on from what they find there (126, D9).
+ */
+function controllersLeft(plan: DeployPlan, flags: string): string[] {
+  const { autoscale, crashLoopRollback } = plan.scaling ?? {};
+  // The servers on demand have a line of their own (`lost-pool.ts`).
+  const watched = [
+    ...(autoscale !== undefined && plan.scaling?.pool === undefined ? ["the autoscaler"] : []),
+    ...(crashLoopRollback !== undefined ? ["the crash-loop rollback"] : []),
+  ];
+  if (watched.length === 0) return [];
+  return [
+    `${upperFirst(listText(watched))} ${watched.length === 1 ? "isn't" : "aren't"} on the new server yet: run \`opscrew provision${flags}\`. Until then your app's servers stay as they are now.`,
+  ];
 }
 
 /** What a lost server may have left at its provider, which OpsCrew neither lists nor deletes. */
@@ -360,6 +378,7 @@ async function finish(
       ...(reachable || !(comesBack || gaveUp !== undefined)
         ? []
         : [comesBackText(session.plan, oldSideTarget(move))]),
+      ...(lost ? controllersLeft(finalPlan, await commandFlags(root, environment, key)) : []),
       ...(lost ? lostLeft(from.provider, app) : []),
       ...(rotate.length === 0 ? [] : [rotate.join("\n")]),
     );

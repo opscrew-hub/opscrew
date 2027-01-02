@@ -259,7 +259,9 @@ Each of these is a limit of OpsCrew on OVHcloud for now, with what to do instead
 - **No delete protection.** Deleting the server in the control panel deletes it and its disk at
   once. Use `npx opscrew destroy` instead, which shows the plan, offers a snapshot and asks for the
   typed name first.
-- **Not yet:** OVHcloud's Object Storage, private networks (vRack), load balancers and local zones.
+- **Not yet:** OVHcloud's Object Storage and local zones.
+  A load balancer of OVHcloud's is an option: see
+  [Managed cloud load balancers](scaling.md#managed-cloud-load-balancers-optional-ha).
   OpsCrew's own private network (WireGuard) connects the app's servers and your devices as on the
   other providers: see [Your devices on the private network](private-network.md). For your app's
   files, see [Object storage](object-storage.md).

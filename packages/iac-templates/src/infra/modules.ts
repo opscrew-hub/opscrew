@@ -55,6 +55,12 @@ export const MODULE_FILES: Readonly<Record<string, string>> = Object.fromEntries
       : Object.entries(terraform.loadBalancerModule.files).map(
           ([path, content]) => [`${terraform.loadBalancerModule?.name}/${path}`, content] as const,
         )),
+    ...(terraform.loadBalancerModule?.network === undefined
+      ? []
+      : Object.entries(terraform.loadBalancerModule.network.files).map(
+          ([path, content]) =>
+            [`${terraform.loadBalancerModule?.network?.name}/${path}`, content] as const,
+        )),
     ...(terraform.volumeModule === undefined
       ? []
       : Object.entries(terraform.volumeModule.files).map(

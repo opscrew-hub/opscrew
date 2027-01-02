@@ -10,17 +10,21 @@ import { errorText, listText, plural, Redactor, realSleep } from "@opscrew/core"
 import { z } from "zod";
 import { UpCloudCatalog } from "./catalog";
 import { readUpcloudCredentials, UPCLOUD_ENV, UpcloudClient } from "./client";
+import { upcloudLoadBalancerApi } from "./load-balancers";
 import { upcloudServerApi } from "./servers";
 
 /**
  * Credentials OpsCrew needs for UpCloud: one API token, which can't be limited to some resources,
- * so it is best made as a sub-account limited to servers and storage, and short-lived.
+ * so it is best made as a sub-account limited to what OpsCrew uses, and short-lived.
  */
 export const UPCLOUD_CREDENTIALS: CredentialRequirement = {
   envVars: [UPCLOUD_ENV.token],
   description: `An UpCloud API token as ${UPCLOUD_ENV.token}, made in UpCloud's control panel under Account → API tokens. A token can't be limited to some resources: it acts with the rights of the account that made it.`,
   // As UPCLOUD_CREDENTIALS_HINT words them, so that an error which says them isn't repeated.
-  scopes: ["a sub-account limited to servers and storage", "an expiry of 90 days or less"],
+  scopes: [
+    "a sub-account limited to servers and storage (and, for an app with a load balancer, load balancers and networks)",
+    "an expiry of 90 days or less",
+  ],
   // The control panel's API tokens page (upcloud.com/docs/guides/getting-started-upcloud-api/).
   createUrl: "https://hub.upcloud.com/account/api-tokens",
 };
@@ -57,7 +61,7 @@ export interface UpcloudConnector extends VpsConnector {
 }
 
 /**
- * Creates the UpCloud connector: the credential check, the catalogue and the server API. The
+ * Creates the UpCloud connector: the credential check, the catalogue, the server API and the load balancers. The
  * token is read from `UPCLOUD_TOKEN` alone and registered with the redactor as it is read; without
  * it nothing calls UpCloud. The catalogue is the dated static table, made once; with the token it
  * offers only the plans UpCloud lists. The servers' firewall is their own, set at their first boot,
@@ -89,6 +93,10 @@ export function upcloudConnector(deps: ProviderConnectorDeps): UpcloudConnector 
     credentials: UPCLOUD_CREDENTIALS,
     configured: client !== undefined,
     servers: client === undefined ? undefined : upcloudServerApi(client, { now }),
+    loadBalancers:
+      client === undefined
+        ? undefined
+        : upcloudLoadBalancerApi(client, deps.sleep ?? realSleep, redactor),
     catalog: () => {
       catalog ??= new UpCloudCatalog(
         client === undefined ? {} : { listPlans: () => planNames(client) },

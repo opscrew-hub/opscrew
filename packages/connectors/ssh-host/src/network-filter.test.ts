@@ -148,6 +148,8 @@ describe("the network filter's parameters", () => {
       dbFilter({ rules: [{ port: 0, sources: [] }] }),
       dbFilter({ rules: [{ port: 5432, sources: ["10.200.4.1/32"] }] }),
       dbFilter({ rules: [{ port: 5432, sources: ["10.200.004.1"] }] }),
+      dbFilter({ rules: [{ port: 18090, sources: ["0.0.0.0/0"] }] }),
+      dbFilter({ rules: [{ port: 18090, sources: ["10.126.1.130/25"] }] }),
     ];
     for (const params of bad) {
       expect(NetworkFilterParamsSchema.safeParse(params).success, JSON.stringify(params)).toBe(

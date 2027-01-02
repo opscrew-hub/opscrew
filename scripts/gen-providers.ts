@@ -215,6 +215,14 @@ const DeclarationSchema = z.strictObject({
         .int("must be a whole number of seconds")
         .positive("must be at least 1 second"),
       sourceFiltering: z.boolean(),
+      checkPort: z.enum(["own", "traffic"]),
+      join: z.strictObject({
+        restart: z.enum(["none", "reboot", "stop"]),
+        interface: z.enum(["automatic", "host-plan"]),
+        permanent: z.literal(true, "leave it out when the server can leave again").optional(),
+      }),
+      certificate: z.enum(["api", "after-balancer", "state"]),
+      failoverGap: z.literal(true, "leave it out when a standby takes over").optional(),
     })
     .refine((lb) => lb.sizes.includes(lb.defaultSize), {
       path: ["defaultSize"],

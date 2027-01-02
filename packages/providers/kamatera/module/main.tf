@@ -56,6 +56,7 @@ resource "kamatera_server" "this" {
       wireguard_port = var.wireguard_port == null ? "" : tostring(var.wireguard_port)
       mesh_ssh_port  = var.mesh_ssh_port == null ? "" : tostring(var.mesh_ssh_port)
       public_ports   = join(" ", [for p in var.public_ports : "${p.port}/${p.protocol}"])
+      balancer_cidr  = "" # OpsCrew offers no load balancer of Kamatera's.
     })
     cloud_config_b64 = base64encode(templatefile("${path.module}/cloud-init.yaml.tftpl", {
       ssh_public_key  = var.ssh_public_key

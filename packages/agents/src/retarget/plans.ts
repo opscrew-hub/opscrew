@@ -28,6 +28,7 @@ import { savedPlanOf, writePlanSidecar } from "../provision/plan-apply";
 import { planStop, serverWords } from "../shared";
 import { syncFirewalls } from "../shared/firewalls";
 import { applyServerFirewallUpdates, type ServerFirewallRun } from "../shared/server-firewall";
+import { leavesBalancer } from "./lost-balancer";
 import { forgetGivenUp, leftBy } from "./lost-provider";
 import {
   clearPending,
@@ -208,7 +209,9 @@ function givenUpNotes(
   const unused = sharedUnused(plan);
   const shared = saved.changes.filter((change) => isUnused(unused, change));
   const rest = names.flatMap((name) => {
-    const left = saved.changes.filter((change) => leftBy([name], change) !== undefined);
+    const left = saved.changes.filter(
+      (change) => leftBy([name], change) !== undefined || leavesBalancer(name, change),
+    );
     if (left.length === 0) return [];
     return [
       `It also deletes what server ${name} left when you gave it up: ${listText(left.map(({ address }) => address))}. None of that holds data.`,

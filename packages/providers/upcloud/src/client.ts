@@ -42,7 +42,7 @@ export const UPCLOUD_ENV = { token: "UPCLOUD_TOKEN" } as const;
 const PANEL = `UpCloud's control panel (${UPCLOUD_CONTROL_PANEL_URL})`;
 
 /** How to make the token, where it goes, and why under a sub-account. */
-export const UPCLOUD_CREDENTIALS_HINT = `In ${PANEL}, open Account → API tokens and create a token, then set ${UPCLOUD_ENV.token} to it. A token acts with the rights of the account that made it and can't be limited to some resources, so make it as a sub-account limited to servers and storage, with an expiry of 90 days or less.`;
+export const UPCLOUD_CREDENTIALS_HINT = `In ${PANEL}, open Account → API tokens and create a token, then set ${UPCLOUD_ENV.token} to it. A token acts with the rights of the account that made it and can't be limited to some resources, so make it as a sub-account limited to servers and storage (and, for an app with a load balancer, load balancers and networks), with an expiry of 90 days or less.`;
 
 /**
  * The token from `env`, registered with `redactor` as soon as it is read; or a plain-English
@@ -101,6 +101,15 @@ const errorBodySchema = z.looseObject({
   }),
 });
 
+/** The load balancers' error answer, problem details (RFC 7807) with what is wrong in the request. */
+const problemSchema = z.looseObject({
+  title: z.string(),
+  detail: z.string().nullish(),
+  invalid_params: z
+    .array(z.looseObject({ name: z.string(), reason: z.string().nullish() }))
+    .nullish(),
+});
+
 /**
  * The account quotas UpCloud names in a 403 `*_LIMIT_REACHED` (8-servers, "Create server" and
  * "Start server"), in words; another such code is named from its own words.
@@ -123,6 +132,7 @@ const ACCESS: Record<string, { thing: string; access: string }> = {
   STORAGE: { thing: "this storage", access: "storage" },
   TAG: { thing: "this tag", access: "tags" },
   HOST: { thing: "this host", access: "hosts" },
+  NETWORK: { thing: "this network", access: "networks" },
 };
 
 // --- Client -------------------------------------------------------------------------------------
@@ -460,8 +470,15 @@ export class UpcloudStatusError extends OpsCrewError {
 
 /** An error answer's `error_code` and `error_message`, each `undefined` when it says nothing. */
 function errorInfo(text: string): { code?: string; message?: string } {
-  const parsed = errorBodySchema.safeParse(parseJson(text));
-  if (!parsed.success) return {};
+  const body = parseJson(text);
+  const parsed = errorBodySchema.safeParse(body);
+  if (!parsed.success) {
+    const problem = problemSchema.safeParse(body);
+    if (!problem.success) return {};
+    const { title, detail, invalid_params: invalid } = problem.data;
+    const wrong = (invalid ?? []).map(({ name, reason }) => `${name}: ${reason ?? "invalid"}`);
+    return { message: [title, ...(detail ? [detail] : []), ...wrong].join("; ") };
+  }
   const code = parsed.data.error.error_code?.trim();
   const message = parsed.data.error.error_message?.trim();
   return { ...(code ? { code } : {}), ...(message ? { message } : {}) };

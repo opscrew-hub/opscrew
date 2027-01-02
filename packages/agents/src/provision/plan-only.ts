@@ -24,12 +24,14 @@ import { type EdgeOriginStepInput, edgeOriginStep } from "./edge-origin-step";
 import { type DataEncryptionStepInput, dataEncryptionStep } from "./encryption-step";
 import {
   applyLoadBalancerPrivateFilters,
+  hasPrivateFilters,
   type LoadBalancerHealthGateStage,
   type LoadBalancerStage,
 } from "./load-balancer";
 import { type ExtraOwnServerRun, extraOwnReach } from "./own";
 import { follows, planStep, type Unplanned } from "./plan-steps";
 import { preparePool } from "./pool-install";
+import { applyPrivateInterfaces, setsUpInterface } from "./private-network";
 import type { ServerReach } from "./secrets";
 import type { ServerHostPlansInput } from "./servers";
 import type { ProvisionResult } from "./types";
@@ -156,7 +158,23 @@ export async function planAfterInfrastructure(
       plan: "the host plans for the load balancer's private network",
       why: "The host plans that let only the load balancer reach the app's servers follow once the infrastructure plan is applied, because they filter the private network it creates: applying it shows each and asks for its approval separately.",
     });
+  } else if (managed && stage === "join" && setsUpInterface(plan)) {
+    follows(deps, later, {
+      plan: "the host plan for the server's private network",
+      why: "The host plan that sets up the server's address in the private network follows once the infrastructure plan is applied, because it needs the interface that plan adds: applying it shows it and asks for its approval separately.",
+    });
   } else if (managed && (stage === "prepare" || stage === "active")) {
+    add(
+      await step("The host plans for the servers' private network", async () =>
+        applyPrivateInterfaces(
+          deps,
+          plan,
+          setsUpInterface(plan) ? (allocateLoadBalancerPrivateIps(plan) ?? {}) : {},
+          setsUpInterface(plan) ? await input.encryption.outputs() : {},
+          filters,
+        ),
+      ),
+    );
     add(
       await step("The host plans for the load balancer's private network", () =>
         applyLoadBalancerPrivateFilters(
@@ -168,14 +186,14 @@ export async function planAfterInfrastructure(
         ),
       ),
     );
-  } else if (managed && stage === "edge" && previous?.id !== undefined) {
+  } else if (managed && stage === "edge" && hasPrivateFilters(previous)) {
     add(
       await step("The host plans for the load balancer's private network", () =>
         applyLoadBalancerPrivateFilters(
           deps,
           plan,
           "remove",
-          previous.serverPrivateIps ?? {},
+          previous?.serverPrivateIps ?? {},
           filters,
         ),
       ),

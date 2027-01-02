@@ -849,6 +849,16 @@ copies on other servers. This amendment allows both within the bounds below. The
    `allowDestroy` as before when scale-in may remove a copy. Controllers installed before keep their old
    bounds until then.
 
+**Note (2027-01-02, feature 126).** Nothing above changes, and no new standing approval comes with it:
+
+- **The gate may be a path.** Where a provider's balancer can't check a port of its own, the gate answers a
+  path of OpsCrew's own on the traffic port (point 1). It says only whether the server is in: 200 or 503.
+- **Canary releases** work behind a provider's balancer. Each web server splits its visitors itself, so a
+  share, a promote and an abort stay host plans approved by hash, and need no key to the balancer. The
+  controllers and a copy's own start wait while a canary runs, as before.
+- **A lost main server** behind such a balancer is replaced by `opscrew retarget --server-lost app`, with a
+  plan approved by hash. Without that, no deploy runs while the main server is gone.
+
 ## Amendment: Bounded autoscaling on a Docker Swarm (2026-12-28, feature 113; approved by the founder, 2026-12-28)
 
 D4 placed Portainer and Docker Swarm outside version 1's scope because version 1 starts and stops

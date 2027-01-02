@@ -354,3 +354,152 @@ For deploys while `app` is down:
 4. IONOS ALB and OVHcloud's IPLB: the points in R11.
 5. Do `vultr`, `scaleway` and `ovhcloud` need newer module pins for the balancer resources? The resources'
    presence at the pinned versions was checked only for `ovhcloud`.
+
+## Part 4: joining the private network, prices, and the certificate's key (T12601)
+
+Read on 2027-01-02 from the providers' own pages, their public price catalogues, and the docs and source of the
+Terraform providers at the versions OpsCrew pins today. Nothing was tried on a real account.
+
+### R17. What joining the private network does to a running server
+
+| Provider | Restart | The interface inside the server | The server's addresses | Leaving again |
+|---|---|---|---|---|
+| scaleway | **no**: "Private Network interfaces will appear on your resources without any reboot" [J-1] | automatic: DHCP scripts in Scaleway's images, started by a udev rule [J-2] | one more, private; kept until it is detached [J-1] | detaching the interface |
+| ovhcloud | **no** restart is described; the page speaks of attaching "while the instance is running (hot-plug)" [J-3]. The resource changes `networks` in place [J-4] | **by hand**: "The configuration of this new interface is rarely automatic" [J-3] | one more, private. **Two risks:** the order of interfaces can change at the next reboot, and the private one "may sometimes pass as the default route", which makes the server unreachable from its public address [J-3] | same risks |
+| vultr | **yes, in the console:** "to restart the instance and attach a VPC network" [J-5]. For the API, which Terraform uses, it isn't documented (the API reference refused the fetch) | not documented for cloud servers; on bare metal cloud-init does it at a restart (excerpt, [J-6]). MTU 1450 [J-5] | one more, private; a change of the public one isn't documented | not documented |
+| linode | **yes**: "verify that Network Helper is enabled and reboot the Linode" [J-7]. The Terraform provider adds the address in place, and reboots the server only when its resource has `config` blocks [J-8]. OpsCrew's has none, so the reboot would be OpsCrew's to do | Network Helper, at the reboot | one more, private. "Network Helper sorts IP addresses numerically. This may result in the gateway being updated" [J-7] | **can't be undone**: "it can't be disabled" [J-9] |
+| upcloud | **yes, a full stop:** "The server state must be stopped" [J-10]. The Terraform provider asks for a soft stop, forces it after 2 minutes, then starts the server [J-11] | **by hand**, a netplan file [J-12] | one more, private; public and utility interfaces with the same `index` are kept [J-11] | another stop |
+
+- Linode: private IPv4 isn't supported on servers with the newer "Linode interfaces", and which kind a new server gets
+  is an account setting [J-7, J-9]. Their quantity is limited [J-13]. OpsCrew's module doesn't set the kind, so it has to be checked.
+  A VPC needs a reboot too. Backends by public IPv6 need no joining, but only through the `v4beta` API, which "may not be
+  available to all accounts" [J-14], and they'd carry plain HTTP over public addresses.
+- UpCloud: every server is already on the account's utility network, but a balancer's networks are documented only as
+  public or SDN private ones [J-10, UC-2], so that one can't be counted on.
+- Vultr: without a VPC its balancer reaches servers over the public network [VU-1]. That needs no joining, and sends plain HTTP
+  over public addresses.
+
+### R18. Prices
+
+| Provider | Monthly, without VAT unless noted | From |
+|---|---|---|
+| scaleway | LB-S 20.00, LB-GP-M 41.98, LB-GP-L 74.97 EUR (0.0274, 0.0575, 0.1027 an hour x 730), **plus** its IPv4 3.65 (0.005 an hour). The same in every zone. VAT isn't mentioned | Scaleway's public catalogue API [P-1]. The price page refused the fetch |
+| ovhcloud | S 6.00, M 15.00, L 40.00, XL 150.00 EUR, **plus** gateway S 2.00 and floating IP 1.97: 9.97 for the smallest | OVHcloud's public catalogue, IE, as `static-prices.ts` already uses [P-2] |
+| linode | 10 USD (0.015 an hour), no charge for outbound data. Tax isn't mentioned. Premium: 0.225 an hour | the live page [LN-5] |
+| vultr | "start at $10.00 per month per instance, and the price can vary by data center region". **What more `nodes` cost isn't documented** | Vultr's billing page [P-3]. The product page, the price page and the API reference refused the fetch |
+| upcloud | Production S (2 nodes) 30, Production M (5 nodes) 75 EUR; VAT isn't mentioned | **an excerpt only**: both pages refused the fetch. To be read in a browser before it goes into a price list |
+
+### R19. What keeps serving when one of the balancer's machines fails (FR-12604)
+
+- linode: "Highly available with built-in redundancy" [LN-1]. ovhcloud: R7's words. upcloud: Production S and M.
+- scaleway: "a replica Load Balancer is immediately spawned and deployed" and takes over the address [SC-1]: a short gap, no standby.
+- vultr: nothing says that one node survives a failure, and nothing says what three cost (R18). So by FR-12604's wording no
+  Vultr size can be offered yet.
+
+### R20. The certificate's key
+
+Hetzner and DigitalOcean get the certificate through their API, and the modules only name it: today the key is in
+**no** state (`ensureLoadBalancerOriginCertificate`, and the comments in both modules). D5 describes it otherwise.
+
+| Provider | Where its key goes at the pinned version |
+|---|---|
+| upcloud | a certificate bundle of the account, referred to by ID [UC-3]: can be made through the API as today |
+| ovhcloud | a secret in Key Manager, referred to by the listener [OV-6]: can be made through the API as today |
+| scaleway | a certificate that belongs to one balancer (`scaleway_lb_certificate`) [SC-2], so the balancer comes first. A separate API step or the state |
+| vultr | inside the balancer: `ssl { private_key }` [VU-2]. In the state |
+| linode | inside the port's settings: `ssl_key` [LN-7]. In the state |
+
+Only OpenTofu encrypts the state; with Terraform it is plain text on the user's computer (ADR 0002, ADR 0042).
+
+### R21. Pins
+
+Every resource these modules need is documented at the version pinned today, so no pin changes: `vultr_load_balancer`, `vultr_vpc`
+(v2.33.2), `scaleway_lb*`, `scaleway_instance_private_nic` (v2.49.0), `ovh_cloud_loadbalancer*`, `ovh_cloud_network_private_vrack*`, `ovh_cloud_gateway`,
+`ovh_cloud_floating_ip`, `ovh_cloud_key_manager_secret` (v2.25.0), `linode_nodebalancer*` (v4.10.0), `upcloud_loadbalancer*` (v5.49.0).
+
+### R22. What building Scaleway and OVHcloud added (T12602)
+
+Read on 2027-01-02. "Recorded" means: seen by running the pinned Terraform provider against a local stand-in.
+
+- **OVHcloud, one network or two.** A public address needs a gateway in the balancer's network [OV-6]. In the servers' own
+  network that gateway would be a second way out for every server, so the balancer has a network of its own
+  (`10.126.2.0/24`) and only its members' subnet is the servers' (`10.126.1.0/24`). The API says of `gatewayIp`:
+  "When omitted, the subnet has no gateway." [T-1]
+- **OVHcloud, telling the balancer apart.** The balancer's machines take addresses from the subnet's allocation pool, and no
+  single one is promised. The pool is the upper half of the servers' network and OpsCrew gives servers addresses from the
+  lower half, so the servers' firewalls admit the upper half.
+- **OVHcloud, the certificate.** The listener takes the Key Manager container's `container_ref` [T-2]. OVHcloud's published
+  API model doesn't list that field. A postcondition stops the plan before any change when it is missing.
+- **OVHcloud, the vRack.** New projects get one by themselves; an older project needs one ordered, free, and the project
+  added to it [J-3].
+- **OVHcloud, no volumes (recorded).** Version 2.25 reads a server without extra volumes back as `null`, so
+  `volume_ids = []` ends in "Provider produced inconsistent result after apply". The module now sends `null`.
+- **OVHcloud, in place (recorded).** A second network and a second security-group rule update the server and the group in
+  place. Turning the balancer off deletes only the balancer's own resources.
+- **Scaleway, the server.** The interface is `scaleway_instance_private_nic`, a resource of its own; the server's block in
+  the root doesn't change at all.
+- **Scaleway, the key's permissions.** `LoadBalancersFullAccess`, `VPCFullAccess`, `PrivateNetworksFullAccess`,
+  `IPAMFullAccess` [T-3]. The website refused the fetch; its source was read.
+- **Scaleway, the API.** Certificates and server checks by the types of Scaleway's own SDK [T-4].
+
+**Not shown by any document, so for a live test:** that OVHcloud's balancer takes the certificate and key as two plain-text
+PEM secrets, that a security group covers an interface added to a running server, how many addresses one Scaleway ACL rule
+takes (Cloudflare has 15 IPv4 ranges), what the standby machine's check reports there, and how long a replacement takes.
+
+- [T-1] https://eu.api.ovh.com/v2/publicCloud.json (OVHcloud's published API model)
+- [T-2] https://github.com/ovh/terraform-provider-ovh/blob/v2.25.0/docs/resources/cloud_loadbalancer_listener.md
+- [T-3] https://github.com/scaleway/docs-content (`permission-sets.mdx`)
+- [T-4] https://github.com/scaleway/scaleway-sdk-go (`api/lb/v1/lb_sdk.go`)
+
+### R23. What building Linode and UpCloud added (T12603)
+
+Read on 2027-01-02. "Planned" means: seen in a plan of the pinned Terraform provider against a local stand-in.
+
+- **Linode, how often it checks.** A check may take 5 seconds (D3) and has to be over before the next one, so the shortest
+  interval is 6 seconds.
+- **Linode, where its requests come from.** `192.168.255.0/24`, in the region's private network `192.168.128.0/17`. That the
+  checks come from there too is inferred, not documented. Linode's customers in a region share the network, so the servers'
+  firewalls name that range only.
+- **Linode, the key.** `ssl_key` is an attribute of the port's configuration [J-14], so it is in the state (FR-12612).
+- **Linode, new servers** are made with `interface_generation = "legacy_config"` and Network Helper on, or they couldn't join.
+- **UpCloud, the stop.** The provider stops a server only when it isn't stopped yet [J-11]. OpsCrew stops it softly first and
+  waits, so its forced stop after two minutes is never reached. Adding the interface updates the server in place (planned).
+- **UpCloud, the address.** The nodes have addresses of their own, which aren't promised to stay. A floating IP address can be
+  attached to the service, at most one a node, in the same zone [UC-1]; the Terraform provider does it with `ip_addresses`.
+  Its release policy is `keep`, or UpCloud would delete it with the balancer and the provider's own delete would fail.
+- **UpCloud, who may come in.** There is no allow list, only rules of a frontend, and the provider replaces a rule to change
+  it. So the frontend's default is a backend without a server, and one rule sends the allowed networks on: with no rule the
+  balancer is closed, not open. A rule takes at most 40 networks [UC-1].
+- **UpCloud, no setting** for how long a check may take, and none for the balancing method [UC-1].
+- **UpCloud, its checks by name.** The metrics give each member's `check_status` but no address [UC-1], so a member is named
+  after its server.
+- **UpCloud, prices.** The price API names no balancer [UC-1], and the price page answers only a browser. A search engine's
+  excerpts of it on 2027-01-02 say Production S 30 and M 75 EUR, and 3.47 EUR for a floating IPv4 address (two older product
+  pages say 3.15). **To be read by hand before the release.**
+- The Linode and UpCloud path on the traffic port was tried on the pinned kamal-proxy image, v0.10.5.
+
+**Not shown by any document, so for a live test:** whether NodeBalancers take a PKCS#8 P-256 key, whether the two balancers add
+`X-Forwarded-For` to their own checks, what UpCloud's DHCP does on a server whose interface has a fixed address, and what
+UpCloud's balancer answers for a backend without a server (taken to be a 503).
+
+### Sources of part 4
+
+- [J-1] https://github.com/scaleway/docs-content/blob/main/pages/vpc/faq.mdx
+- [J-2] https://github.com/scaleway/docs-content/blob/main/pages/instances/reference-content/manual-configuration-private-ips.mdx
+- [J-3] https://docs.ovhcloud.com/en/guides/public-cloud/network-services/vrack
+- [J-4] https://github.com/ovh/terraform-provider-ovh/blob/v2.25.0/docs/resources/cloud_instance.md
+- [J-5] https://docs.vultr.com/products/compute/instances/cloud-compute/networking/vpc and
+  https://docs.vultr.com/products/compute/instances/optimized-cloud-compute/networking/vpc
+- [J-6] https://docs.vultr.com/products/compute/instances/bare-metal/networking/vpc
+- [J-7] https://techdocs.akamai.com/cloud-computing/docs/managing-ip-addresses-on-a-compute-instance
+- [J-8] https://github.com/linode/terraform-provider-linode/blob/v4.10.0/linode/instance/resource.go (lines 703-724, 785-800, 970-1003)
+- [J-9] https://github.com/linode/terraform-provider-linode/blob/v4.10.0/docs/resources/instance.md
+- [J-10] https://developers.upcloud.com/1.3/13-networks/
+- [J-11] https://github.com/UpCloudLtd/terraform-provider-upcloud/tree/v5.49.0/internal (`service/server/{server,utils,interfaces}.go`,
+  `utils/server.go`)
+- [J-12] https://upcloud.com/docs/guides/attaching-new-ip-addresses/
+- [J-13] https://techdocs.akamai.com/linode-api/changelog/sep-30-2026-nodebalancers-and-flexible-backend-connectivity
+- [J-14] https://github.com/linode/terraform-provider-linode/blob/v4.10.0/docs/resources/nodebalancer.md
+- [P-1] https://api.scaleway.com/product-catalog/v2alpha1/public-catalog/products?product_types=load_balancer
+- [P-2] https://eu.api.ovh.com/v1/order/catalog/public/cloud?ovhSubsidiary=IE
+- [P-3] https://docs.vultr.com/support/platform/billing/how-are-vultr-load-balancers-priced

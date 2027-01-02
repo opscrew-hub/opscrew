@@ -13,5 +13,16 @@
       }
     ]
   },
-  "agentPolicy": { "commands": ["fxcloud"], "configDirs": ["fxcloud"] }
+  "agentPolicy": { "commands": ["fxcloud"], "configDirs": ["fxcloud"] },
+  "loadBalancer": {
+    "defaultSize": "fx-lb",
+    "sizes": ["fx-lb"],
+    "priceKey": "fixturecloud-lb",
+    "currency": "EUR",
+    "minHealthIntervalSeconds": 5,
+    "sourceFiltering": true,
+    "checkPort": "own",
+    "join": { "restart": "stop", "interface": "host-plan" },
+    "certificate": "api"
+  }
 }

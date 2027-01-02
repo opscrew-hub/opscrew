@@ -21,6 +21,7 @@ import {
   testPlan,
   withStateList,
 } from "../testing";
+import { generatedValuesFile } from "./app-secrets";
 import {
   chooseEngine,
   describeChanges,
@@ -110,6 +111,29 @@ describe("projectEngine", () => {
       expect(env.CLOUDFLARE_API_TOKEN).toBe(deps.env.CLOUDFLARE_API_TOKEN);
     }
     expect(deps.env.OPSCREW_DNS_UPDATER_TOKEN).toBeDefined();
+  });
+
+  it("gives OpenTofu the load balancer's certificate only where the state keeps it, encrypted", async () => {
+    const deps = await createTestPhaseDeps();
+    const key = fakeToken("{{hex:64}}", "origin-key");
+    const values = { originTls: { ORIGIN_TLS_CERT: "certificate", ORIGIN_TLS_KEY: key } };
+    await mkdir(dirname(generatedValuesFile(deps)), { recursive: true });
+    await writeFile(generatedValuesFile(deps), JSON.stringify(values));
+    const { infra } = testPlan();
+    const on = (provider: string, edit: Partial<typeof infra> = {}) =>
+      ({
+        infra: { ...infra, ...edit },
+        target: { ...testPlan().target, provider },
+        scaling: { loadBalancer: { kind: "provider", policy: "round_robin" } },
+      }) as Parameters<typeof projectEngine>[1];
+    const read = async (plan: Parameters<typeof projectEngine>[1]) =>
+      (await projectEngine(deps, plan, { services: { engine: tofu } })).env
+        .TF_VAR_lb_certificate_key;
+    expect(await read(on("linode"))).toBe(key);
+    expect(deps.redactor.redact(key)).not.toContain(key);
+    expect(await read(on("linode", { stateEncryption: false }))).toBeUndefined();
+    expect(await read(on("hetzner"))).toBeUndefined();
+    expect(await read({ ...on("linode"), scaling: undefined })).toBeUndefined();
   });
 
   it("makes the state passphrase once for OpenTofu and sets TF_ENCRYPTION", async () => {

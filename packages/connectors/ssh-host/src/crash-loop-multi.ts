@@ -18,14 +18,14 @@ import { controllerRunFns, REFUSAL_REPEAT_SEC, SEE_WAITS_FN } from "./controller
 import { COPY_CONTROL_PRIVATE_KEY_REL } from "./copy-control";
 import { COPY_GATE_DIR_REL, COPY_GATE_OUT_REL } from "./copy-self-start";
 
-/** Script version installed on multi-server apps (single-server stays at v8, SC-11504). */
-export const CRASH_LOOP_MULTI_SCRIPT_VERSION = 9;
+/** The version installed on multi-server apps: a single server has its own (SC-11504). */
+export const CRASH_LOOP_MULTI_SCRIPT_VERSION = 11;
 
 /** Relative path of the pinned `known_hosts` file for crash-loop copy servers on `app`. */
 export const CRASH_LOOP_KNOWN_HOSTS_REL = ".controllers/crash-loop.known_hosts";
 
 /**
- * Renders the POSIX `sh` multi-server crash-loop rollback script (v9).
+ * Renders the POSIX `sh` multi-server crash-loop rollback script.
  * Shared constants are passed in to avoid circular imports with `crash-loop.ts`.
  */
 export function renderCrashLoopMultiScript(opts: {

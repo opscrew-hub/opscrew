@@ -54,6 +54,7 @@ resource "fixturecloud_server" "this" {
   backups           = var.backups
   ssh_keys          = [local.ssh_key_id]
   firewall_ids      = [fixturecloud_firewall.this.id]
+  private_ip        = var.private_ip
   delete_protection = var.delete_protection
   labels            = var.labels
 

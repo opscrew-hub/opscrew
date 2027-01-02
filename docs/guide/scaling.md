@@ -236,12 +236,29 @@ price line in `plan.cost` before you approve any plan):
   - **DigitalOcean:** `$12/mo` per node for sizes `"1"` through `"6"` (`$12`–`$72/mo`, published
     rates as of 2026-12-30, excl. tax, from
     https://docs.digitalocean.com/products/networking/load-balancers/details/pricing/).
+  - **Scaleway:** `LB-S` €23.65/mo, `LB-GP-M` €45.63/mo, `LB-GP-L` €78.62/mo, each with the public
+    IPv4 address it needs (€3.65 of it; from Scaleway's public product catalogue, read 2027-01-02,
+    excl. VAT).
+  - **OVHcloud:** `SMALL` €9.97/mo, `MEDIUM` €18.97/mo, `LARGE` €43.97/mo, `XL` €153.97/mo, each
+    with the gateway and the floating IP its public address needs (€3.97 of it; from OVHcloud's
+    public catalogue for Ireland, read 2027-01-02, excl. VAT).
+  - **Akamai Cloud (Linode):** a NodeBalancer, $10/mo (from
+    https://www.akamai.com/cloud/pricing/nodebalancers, read 2027-01-02, excl. tax).
+  - **UpCloud:** `production-small` (2 nodes) €33.47/mo, `production-medium` (5 nodes) €78.47/mo,
+    each with its floating IP address (€3.47 of it; from https://upcloud.com/pricing/, as of
+    2027-01-02, excl. VAT). **These two prices aren't confirmed yet:** OpsCrew has them from a search
+    engine's excerpt of that page, so compare them with the page before you approve.
+
+  Side by side: [what each load balancer does](#what-each-providers-load-balancer-does). What differs
+  there: [Scaleway and OVHcloud](#scaleway-and-ovhcloud),
+  [Akamai Cloud (Linode) and UpCloud](#akamai-cloud-linode-and-upcloud).
 - **Refused clearly elsewhere:** All web copies must be on the same provider, `dns.provider` must
   be `cloudflare` with `dns.domain` set and `dns.proxied: true` (so Cloudflare terminates public
   TLS and OpsCrew uploads a Cloudflare Origin CA certificate to the load balancer), the server must
-  not be shared with another OpsCrew app, and `scaling.canary.enabled` must be off (see below).
-  Providers without a managed load balancer module in OpsCrew (such as Contabo), unproxied DNS, and
-  unknown sizes are refused with a plain-English message.
+  not be shared with another OpsCrew app.
+  Unproxied DNS, unknown sizes and the providers
+  [without a load balancer that fits](#providers-whose-load-balancer-opscrew-doesnt-use) are refused
+  with a plain-English message.
 - **Public source filtering and Cloudflare bypass:**
   - **DigitalOcean (filtered to Cloudflare IPv4):** When `security.httpAllowedFrom` is `"edge"` (the
     default for proxied Cloudflare plans), OpsCrew attaches a `firewall { allow }` block to the
@@ -252,22 +269,25 @@ price line in `plan.cost` before you approve any plan):
     `TF_VAR_lb_probe_cidrs` (disclosed in the prepare approval note and never committed to git;
     override with `OPSCREW_LB_PROBE_IPV4`) so Run 2's direct HTTPS origin probe succeeds, and Run 2
     (`active`) drops that `/32` automatically when DNS cuts over.
+  - **Every other provider except Hetzner Cloud (filtered to Cloudflare):** the same,
+    with the load balancer's own list of allowed addresses (on Linode a Cloud Firewall in front of
+    it, which takes Cloudflare's IPv6 ranges too).
   - **Hetzner Cloud (no public LB source filtering — requires `security.httpAllowedFrom: any`):**
     Hetzner Cloud load balancers cannot filter public inbound source IP addresses (Hetzner Cloud
     Firewalls attach only to servers, not load balancers). That means **Hetzner's load balancer
     public address can be reached directly around Cloudflare**, bypassing Cloudflare's proxy and
     WAF. OpsCrew refuses `scaling.loadBalancer.kind: provider` on Hetzner unless you explicitly set
-    `security.httpAllowedFrom: any` in `opscrew/plan.yaml` to accept this; use DigitalOcean if you
-    require Cloudflare-only source filtering on a managed load balancer, or keep `kind: edge`.
-- **Front-server reverse proxy is skipped (no canary rollouts or HTTP Basic Auth):** Behind a
+    `security.httpAllowedFrom: any` in `opscrew/plan.yaml` to accept this; use another provider above
+    if you require Cloudflare-only source filtering on a managed load balancer, or keep `kind: edge`.
+- **Front-server reverse proxy is skipped (no HTTP Basic Auth):** Behind a
   managed load balancer, requests flow directly from the load balancer to each web server's
   `app-proxy:18090` over the private network and never pass through the front server's Caddy,
-  nginx, or OpenLiteSpeed proxy. Because of this, both `scaling.canary.enabled: true` (the front
-  proxy is what sets the sticky `kamal-rollout` cookie) and `security.basicAuth` (the front proxy
-  is what enforces HTTP Basic Auth) are refused together with `scaling.loadBalancer.kind: provider`
-  — use `security.cloudflareAccess` instead when protecting an environment behind a managed load
+  nginx, or OpenLiteSpeed proxy. Because of this, `security.basicAuth` (the front proxy is what
+  enforces HTTP Basic Auth) is refused together with `scaling.loadBalancer.kind: provider` — use
+  `security.cloudflareAccess` instead when protecting an environment behind a managed load
   balancer — and custom proxy additions (`opscrew/proxy/additions.*`) and front-server `www`
-  redirects are not on the request path.
+  redirects are not on the request path. [Canary rollouts](#canary-behind-a-managed-load-balancer)
+  work there.
 
 **How traffic, TLS and cutover work:**
 
@@ -275,7 +295,9 @@ price line in `plan.cost` before you approve any plan):
   OpsCrew uploads the app's Cloudflare Origin CA certificate directly through your cloud provider's
   API (its private key stays only in your local `generated_values.json` and is never written to
   Terraform files, Terraform state, logs or approvals; if a certificate with the same name already
-  exists on the provider with a different fingerprint, OpsCrew refuses to reuse it). Terraform
+  exists on the provider with a different fingerprint, OpsCrew refuses to reuse it). Not at Akamai
+  Cloud (Linode): nothing is uploaded there, and the key is in the
+  [encrypted state](#akamai-cloud-linode-and-upcloud). Terraform
   references the uploaded certificate read-only (`data "hcloud_certificate"` on Hetzner,
   `certificate_name` directly on DigitalOcean), and HTTPS runs end-to-end from Cloudflare's edge to
   the load balancer without opening a public port-80 redirect loop. The load balancer's public IPv4
@@ -301,10 +323,13 @@ price line in `plan.cost` before you approve any plan):
   1. **Moving to `kind: provider` (Run 1 `prepare` → deploy → Run 2 `active`):**
      - **Run 1 (`prepare`):** uploads the Cloudflare Origin CA certificate via the provider API
        (hash-approved and recorded immediately; `--plan-only` prints the certificate plan and hash
-       and stops before `tofu plan` until the certificate is uploaded), creates the load balancer
+       and stops before `tofu plan` until the certificate is uploaded; at
+       [Akamai Cloud (Linode)](#akamai-cloud-linode-and-upcloud) nothing is uploaded, and the
+       certificate is part of the load balancer's own plan), creates the load balancer
        and private-network/firewall attachments while DNS and front-server edge balancing stay on
-       `app`, installs Hetzner's `lb-private` `DOCKER-USER` filter on every web server, and pushes
-       Compose files publishing port `18090`.
+       `app`, closes port `18090` on every web server to all but the load balancer (the `lb-private`
+       `DOCKER-USER` filter, or the cloud firewall on DigitalOcean and Linode), and pushes Compose
+       files publishing that port.
      - **Wait for your deploy workflow** to finish binding `app-proxy` on port `18090` on every web
        server.
      - **Run 2 (`active`):** reads `load_balancer_ipv4` from OpenTofu outputs, polls provider
@@ -321,24 +346,29 @@ price line in `plan.cost` before you approve any plan):
        TTL (5 minutes) to elapse.
      - **Run 2 (`edge`):** verifies the 5-minute drain window has elapsed and port `18090` is no
        longer bound on any web server, destroys the idle load balancer (with destroy confirmation),
-       removes Hetzner's `lb-private` filter, and deletes the uploaded origin certificate from your
-       provider.
+       removes the `lb-private` filter where there is one, and deletes the origin certificate from
+       your provider if `prepare` uploaded one.
+   - **Removing the whole app:** `npx opscrew destroy` deletes the load balancer, then the certificate
+     OpsCrew uploaded for it, with its private key. Both are listed and approved first. If the
+     certificate can't be deleted, it says which one to delete by hand.
 
 - **What still stops if `app` fails:** Moving visitors behind a managed load balancer keeps web
   requests flowing to surviving copy servers, but deploys, scheduled jobs (cron and single
   workers), scaling, automatic crash-loop rollback, and every backing service placed on `app` still
-  stop while `app` is down. If
+  stop while `app` is down. Visitors get the release the other servers have. If
   your database runs on `app`, your app will not survive losing `app` — place databases and caches
   on another server (`services[].server`), and note that a PostgreSQL standby is promoted by hand
-  (`npx opscrew db promote`). Replacing a lost `app` behind a provider's balancer and deploying
-  while `app` is down are not built yet.
+  (`npx opscrew db promote`). When `app` is gone for good, `npx opscrew retarget --server-lost app`
+  [replaces it behind the load balancer](retarget.md#behind-the-providers-load-balancer) while the
+  others go on serving. Deploying while `app` is down, without replacing it, isn't built.
 - **Autoscaling kept servers behind a managed load balancer:** `scaling.loadBalancer.kind: provider`
   works together with kept-server web autoscaling (`scaling.autoscale` with `poolMode: kept`) on
-  Hetzner and DigitalOcean, with **no provider API key on any server** and no OpenTofu state drift:
+  every provider above, with **no provider API key on any server** and no OpenTofu state drift:
   - **Health-check gate (`:18091`):** every web server's `app-proxy` runs a small second listener
-    on port `18091` (restricted to the load balancer by Hetzner's `DOCKER-USER` filter or
-    DigitalOcean's cloud firewall) that passes the app's own health check while the copy is in and
-    answers `503` while it is out. Visitor traffic stays on port `18090`.
+    on port `18091` (restricted to the load balancer by the `DOCKER-USER` filter or, on
+    DigitalOcean, its cloud firewall) that passes the app's own health check while the copy is in and
+    answers `503` while it is out. Visitor traffic stays on port `18090`. On Linode and UpCloud the
+    gate is a path on port `18090` instead, [as below](#akamai-cloud-linode-and-upcloud).
   - **Safe in and out:** a copy opens its gate only after passing its health check. Before scaling
     in, its gate closes first, the autoscaler waits for the balancer's checks
     (`healthCheckIntervalSeconds × 3`) plus `drainSeconds` while open requests finish on `:18090`,
@@ -350,23 +380,148 @@ price line in `plan.cost` before you approve any plan):
     locked, paused, or in a canary, and it never stops anything by itself. `npx opscrew status`
     shows when a self-start happened, and when `app` returns the autoscaler adopts the running
     copies and honors its usual cooldown before scaling in.
-  - **Still refused:** servers on demand (`poolMode: on-demand`) behind a provider's load balancer,
-    canary rollouts, and apps on a shared server (`target.shares`).
-  - **Not yet proved on a live provider balancer:** what Hetzner and DigitalOcean do with open
+  - **A copy that is scaled in** holds nothing up: OpsCrew doesn't wait for it when it turns the load
+    balancer on or puts a server in the private network.
+  - **Still refused:** servers on demand (`poolMode: on-demand`) behind a provider's load balancer, and
+    apps on a shared server (`target.shares`).
+  - **Not yet proved on a live provider balancer:** what each provider does with open
     connections (including WebSockets) when a target fails its health check, and what each provider
     does when every target is unhealthy, await a live balancer test.
 
 ```yaml
 security:
   httpAllowedFrom: any  # required on Hetzner (Hetzner LBs cannot filter public sources);
-                        # DigitalOcean supports default "edge" (Cloudflare-only LB firewall)
+                        # the others support the default "edge" (Cloudflare only)
 
 scaling:
   loadBalancer:
-    kind: provider    # "edge" ($0 default) or "provider" (Hetzner, DigitalOcean)
+    kind: provider    # "edge" ($0 default) or "provider"
     size: lb11        # optional provider size (refused for "edge")
     policy: least_conn
 ```
+
+### What each provider's load balancer does
+
+Prices are a month for the smallest size OpsCrew offers, without tax, as listed with their sources
+[above](#managed-cloud-load-balancers-optional-ha). "Not documented" is what the provider's own pages
+don't say, so OpsCrew can't promise it.
+
+| Provider | From | Its health check asks | Who can reach it | Not documented |
+|---|---|---|---|---|
+| Hetzner Cloud | €7.49 | your app's health path, or the gate on port `18091` | everyone: it can't filter, so you set `httpAllowedFrom: any` | what happens to open connections when a server fails its check |
+| DigitalOcean | $12 | the same as above | Cloudflare only | what happens to open connections when a server fails its check |
+| Scaleway | €23.65 | the same as above | Cloudflare only | how long the replacement of a failed machine takes |
+| OVHcloud | €9.97 | the same as above | Cloudflare only | what happens to open connections when a server fails its check |
+| Akamai Cloud (Linode) | $10 | a path of OpsCrew's own on port `18090` | Cloudflare only, by a Cloud Firewall | what happens to open connections, and which addresses its checks come from |
+| UpCloud | €33.47, not confirmed yet | a path of OpsCrew's own on port `18090` | Cloudflare only: others get an error | what it answers while no server is healthy |
+
+The gate is there with autoscaling or the crash-loop rollback, and it asks your app as an HTTPS
+request (`X-Forwarded-Proto: https`). Without them the provider's check asks your app itself, over plain
+HTTP: the health path must then answer 200 there. If your app sends plain HTTP to HTTPS, leave the health
+path out of that redirect, or the move to the load balancer is refused.
+
+### Providers whose load balancer OpsCrew doesn't use
+
+`kind: provider` is refused there; `kind: edge` works.
+
+| Provider | Why |
+|---|---|
+| Contabo | Its load balancer (in its Labs) never asks a server whether it is healthy, so a copy couldn't be taken out before it stops |
+| Kamatera | No documented API or OpenTofu resource makes one |
+| netcup, Proxmox VE | They have none |
+| Vultr | Its pages don't say whether the load balancer survives the failure of one of its machines, or what more machines cost |
+| IONOS Cloud | The one that checks over TCP can't filter who reaches it. For the other, its pages don't say what survives a failure or how your app sees the visitor's address |
+| OVHcloud VPS | OVHcloud's separate load balancer checks every 30 seconds at the fastest, and no page says how it reaches a VPS privately |
+
+### Scaleway and OVHcloud
+
+- **One more private network.** OpsCrew makes a private network for the app's servers
+  (`10.126.1.0/24`) and gives each web server a second network interface there. No server restarts,
+  and its public address stays. The network must be free of other uses, and every web server has to be
+  in the load balancer's region. When you go back to `kind: edge`, the load balancer goes and the
+  servers stay in the network, so nothing restarts then either; the network itself is free.
+- **On every web server,** the `DOCKER-USER` filter lets only the load balancer's addresses reach
+  ports `18090` and `18091`.
+- **Scaleway: three runs to turn it on.** A certificate belongs to one load balancer there, so the
+  first `opscrew provision` makes the load balancer, the second uploads the certificate through
+  Scaleway's API (its key is in no OpenTofu state) and opens port 443, and the third moves your domain
+  after your deploy workflow has run. Until the second, the load balancer answers nothing.
+- **Scaleway: a short gap when its machine fails.** A load balancer of these sizes is one machine.
+  When it fails, Scaleway starts a replacement that takes over the address; your site doesn't answer
+  until then. Scaleway doesn't say how long that takes.
+- **Scaleway: what the key needs.** Give your API key `LoadBalancersFullAccess`, `VPCFullAccess`,
+  `PrivateNetworksFullAccess` and `IPAMFullAccess` on the project as well.
+- **OVHcloud: OpsCrew sets up the new interface.** OVHcloud leaves that to you, so once the first
+  run has attached it, OpsCrew writes one network file on each web server, in a plan you approve by
+  its hash, one server at a time. It names the interface by its hardware address and gives it no
+  default route and no DNS server. OpsCrew then connects again over the server's public address; if
+  it can't within two minutes, the server takes the file back by itself.
+- **OVHcloud: the project needs a vRack.** New Public Cloud projects get one by themselves. For an
+  older one, order a vRack (free) in the OVHcloud control panel and add the project to it.
+- **OVHcloud: where the certificate is.** OpsCrew puts it in OVHcloud's Key Manager through the API,
+  and OpenTofu knows only its id.
+- **Not yet proved on a live account:** OpsCrew's tests run the real OpenTofu providers and recorded
+  answers, never these two providers' own load balancers.
+
+### Akamai Cloud (Linode) and UpCloud
+
+- **Joining the private network restarts each web server.** A load balancer there reaches your
+  servers only over a private network, and a running server gets its place in it only with a restart
+  (Linode) or a shutdown and start (UpCloud). So the first runs of `opscrew provision` do just that:
+  **one server a run**, each approved by its own plan, and the next only when this one is healthy
+  again. The copies come first. The `app` server comes last, and its approval says that your site is
+  down while it restarts. A server that a later `opscrew provision` makes joins from the start.
+- **If a run stops halfway,** run the same command again: it first brings back the server it had shut
+  down. That also works when you have set `kind: edge` meanwhile: OpsCrew finishes that one server and
+  leaves the others alone.
+- **Your app sees an HTTPS check.** OpsCrew asks your app's health path with `X-Forwarded-Proto: https`,
+  as for a visitor, so an app that sends plain HTTP to HTTPS still counts as healthy.
+- **Only one port.** These load balancers can't check another port than the one they send visitors
+  to. So OpsCrew's check is a path on port `18090` that OpsCrew answers itself, not your app:
+  `200` while the copy is in, `503` while it is out and before your app's first release. It says
+  nothing else, and an outside visitor can't switch it.
+- **Back to `kind: edge`:** the load balancer goes and the servers stay in the network, so nothing
+  restarts.
+
+**Akamai Cloud (Linode):**
+
+- **OpenTofu only.** A NodeBalancer takes the certificate's private key only as part of its
+  configuration, so the key is in the infrastructure's state. OpsCrew allows that only with OpenTofu,
+  which encrypts the state, and refuses with Terraform. The key is in no log, plan or message, and on
+  no server.
+- **The private address stays.** Each web server gets a private IPv4 address
+  (`192.168.128.0/17`), which Linode doesn't take back.
+- **One lock on port `18090`: the Linode's Cloud Firewall.** Linode's customers in a region share that
+  private network, and the firewall lets only NodeBalancers' addresses (`192.168.255.0/24`) reach the
+  port. There is no second filter on the server itself. Linode doesn't say whether another
+  customer's NodeBalancer could be pointed at your server's address, so don't let your app trust a
+  request only because it came over that port.
+- **Servers with "Linode interfaces" are refused** before anything changes: they can't have such an
+  address. OpsCrew makes its Linodes with the kind that can.
+- **The token** needs **NodeBalancers: Read/Write** as well.
+
+**UpCloud:**
+
+- **OpsCrew shuts the server down gently itself** and waits until it is off. Left to UpCloud's
+  Terraform provider, a server that takes longer than two minutes would be switched off hard.
+- **OpsCrew sets up the new interface,** as on OVHcloud: one network file on each web server, in a
+  plan you approve by its hash, which undoes itself when the server doesn't answer within two
+  minutes.
+- **The server's own firewall** (UpCloud has no usable cloud firewall) lets the load balancer's
+  network reach port `18090`, and nobody else.
+- **Anyone else gets an error.** Visitors who don't come through Cloudflare reach UpCloud's load
+  balancer, never your servers.
+- **Some approvals ask you to type the app's name.** The list of addresses that may reach the load
+  balancer is a rule, and UpCloud's provider changes a rule by making the new one and then deleting the
+  old one. OpenTofu counts that as a deletion. It happens when the traffic moves to the load balancer
+  and whenever Cloudflare's addresses change. The approval says so when the rule is all that goes.
+- **The balancing method is UpCloud's own:** it has no setting for it, so `least_conn` has no effect
+  there.
+- **The sub-account** of the token needs load balancers and networks as well. The floating IP address
+  is deleted with the load balancer.
+
+**Not yet proved on a live account:** OpsCrew's tests run the real OpenTofu providers and the real
+`kamal-proxy`, never these two providers' own load balancers.
 
 ## Canary and percentage rollouts (`opscrew canary`)
 
@@ -393,6 +548,27 @@ Provisioning updates your reverse proxy to set the sticky `kamal-rollout` cookie
 `canary` profile service to `compose.yaml`, and adds `mode: canary` support to the deploy
 workflow. `opscrew canary start` refuses to run until `scaling.canary.enabled` is true and
 applied.
+
+### Canary behind a managed load balancer
+
+With `scaling.loadBalancer.kind: provider` the commands, shares and approvals are the same, at every
+provider with a load balancer. The load balancer's visitors don't pass the front server's proxy, so
+each web server then runs one more small container, `canary-front` (the same Caddy image, 64 MB),
+which sets the `kamal-rollout` cookie. A visitor keeps one release whichever server the load balancer
+picks, and `opscrew canary abort` gives everyone the release again within seconds, without a change
+at the load balancer. The visitor's address and protocol reach the app as before.
+
+- **The deploy after you turn it on or off** changes what answers the load balancer on each server.
+  One server at a time first leaves the load: its health check fails on purpose until the load
+  balancer has stopped sending and open requests are done. Then the container changes, and the next
+  server waits until this one is counted in again. It takes a few minutes longer, once. An app with
+  one web server (or with all others scaled in) has no one to serve meanwhile, so that deploy
+  interrupts it for a few seconds.
+- **The health path:** except at Akamai Cloud (Linode) and UpCloud, the load balancer asks the app's
+  own health path, so `app.healthPath` must be a path of its own, such as `/health`, not `/`. While a
+  server leaves, it answers that path with an error to everyone.
+- **A deploy that stops in between** leaves at most one server out of the load, and the next deploy
+  brings it back.
 
 ### Start, adjust, promote, or abort a canary
 
@@ -427,7 +603,8 @@ npx opscrew canary abort      # stops routing to the canary and removes the cana
   columns or tables as nullable or with defaults; avoid destructive drops or renames until after
   promotion).
 - **Automatic visitor stickiness via `kamal-rollout` cookie:** When `scaling.canary.enabled` is
-  true, OpsCrew configures your edge proxy (**Caddy**, **nginx**, or **OpenLiteSpeed**) to set a
+  true, OpsCrew configures your edge proxy (**Caddy**, **nginx**, or **OpenLiteSpeed**), or
+  `canary-front` behind a managed load balancer, to set a
   host-only `HttpOnly; SameSite=Lax` (and `Secure` over HTTPS) `kamal-rollout` cookie whenever a
   visitor's request does not already carry one, so visitors stay pinned to either the primary or
   canary version across requests. Note that on a visitor's first response, if your app also emits
@@ -530,7 +707,7 @@ When a `promote` stopped before every server was done, or before its deploy fini
 
 When your app already runs stateless web copies in `app.servers` behind the front server's edge
 load balancer (`scaling.loadBalancer.kind: edge`) or a managed provider load balancer
-(`scaling.loadBalancer.kind: provider` on Hetzner or DigitalOcean), you can opt into OpsCrew's
+(`scaling.loadBalancer.kind: provider`), you can opt into OpsCrew's
 bounded autoscaling controller (`scaling.autoscale` in `opscrew/plan.yaml`).
 
 > **Version 1 saves no money:** Version 1 starts and stops app containers on the copy servers you

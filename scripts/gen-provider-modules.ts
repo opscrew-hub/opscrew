@@ -1,5 +1,6 @@
 // Embeds each cloud server provider's vendored HCL module (packages/providers/<id>/module/**) into
-// that package's src/generated/module.ts (and its load-balancer/ and volume/ modules beside it),
+// that package's src/generated/module.ts (and its load-balancer/, private-network/ and volume/
+// modules beside it),
 // so the bundled CLI can write it into a user's repository (ADR 0029). OpsCrew adds the shared
 // cloud-init.yaml.tftpl to every server module itself, so a provider's module folder never holds
 // a copy.
@@ -12,7 +13,7 @@ const providersDir = join(dirname(fileURLToPath(import.meta.url)), "..", "packag
 
 const read = (path: string) => readFileSync(path, "utf8").replace(/\r\n/g, "\n");
 
-/** The files of a provider package's folder (`module/`, `load-balancer/` or `volume/`), sorted. */
+/** The files of a provider package's folder (`module/`, `load-balancer/`, …), sorted. */
 export function collectProviderFolder(packageDir: string, folder: string): Record<string, string> {
   const targetDir = join(packageDir, folder);
   const files: Record<string, string> = {};
@@ -55,12 +56,12 @@ export function renderProviderModule(
 const FOLDERS = [
   ["module", "module.ts", "MODULE_FILES"],
   ["load-balancer", "load-balancer-module.ts", "LOAD_BALANCER_MODULE_FILES"],
+  ["private-network", "private-network-module.ts", "PRIVATE_NETWORK_MODULE_FILES"],
   ["volume", "volume-module.ts", "VOLUME_MODULE_FILES"],
 ] as const;
 
 /**
- * Embeds each of the provider package's `module/`, `load-balancer/` and `volume/` folders that
- * exists into its `src/generated/`, and returns the files written. A folder the package doesn't
+ * Embeds each of the provider package's folders in {@link FOLDERS} that exists into its `src/generated/`, and returns the files written. A folder the package doesn't
  * have gets no file.
  */
 export function writeProviderModules(packageDir: string): string[] {
