@@ -1,9 +1,10 @@
 /**
  * What the last `opscrew provision` on a branch knew for its pull request's text (whether the
- * deploy secrets are stored, what the app still needs, what was checked), kept in the environment's
- * folder in OpsCrew's home. Another command that pushes to the same pull request writes the text
+ * deploy secrets are stored, what the app still needs), kept in the environment's folder in
+ * OpsCrew's home. Another command that pushes to the same pull request writes the text
  * again, and these parts come from no file of the repository.
  */
+import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { type ProjectPaths, writeFileAtomic } from "@opscrew/core";
 import { z } from "zod";
@@ -13,18 +14,6 @@ import { readValidJson } from "../shared/files";
 
 const NotesSchema = z.object({
   secretsStored: z.boolean(),
-  /** What the run checked for the review lists; each finding's rule and file, never its value. */
-  checks: z
-    .object({
-      secrets: z.array(z.object({ ruleId: z.string(), file: z.string() })).optional(),
-      workflow: z
-        .object({
-          unpinned: z.array(z.object({ file: z.string(), uses: z.string() })),
-          owners: z.array(z.string()),
-        })
-        .optional(),
-    })
-    .optional(),
   /** Dependabot's configuration: added in this pull request, or the user's and what it lacks. */
   dependabot: z
     .discriminatedUnion("action", [
@@ -43,7 +32,8 @@ const NotesSchema = z.object({
   /** The first setup's title, where it isn't the usual one. */
   setupTitle: z.string().optional(),
 });
-export type ProvisionNotes = Omit<z.infer<typeof NotesSchema>, "checks"> & {
+export type ProvisionNotes = z.infer<typeof NotesSchema> & {
+  /** What the run checked for the review lists. Never kept: a later push has other files. */
   checks?: ReviewChecks | undefined;
 };
 
@@ -75,4 +65,11 @@ export async function keepProvisionNotes(
   // Parsed, so that only the fields above are kept of what a command has.
   const kept = FileSchema.parse({ ...notes, commit });
   await writeFileAtomic(notesFile(deps.paths), `${deps.redactor.redact(JSON.stringify(kept))}\n`);
+}
+
+/** Forgets the notes of an app that is gone, with its deploy secrets. */
+export async function forgetProvisionNotes(
+  paths: Pick<ProjectPaths, "projectHomeDir">,
+): Promise<void> {
+  await rm(notesFile(paths), { force: true });
 }
