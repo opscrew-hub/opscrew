@@ -41,6 +41,12 @@ export function isSwarmAutoscaleOnly(plan: {
  */
 export const BALANCER_CHECK_PATH = "/.opscrew/balancer-check";
 
+/**
+ * The health paths by which OpsCrew can take a server out of a provider's balancer that asks the app
+ * itself (126, D7): not `/`, which is every visitor's, and nothing a path can't match whole.
+ */
+export const CANARY_BALANCER_HEALTH_PATH = /^\/[.~/-]*[A-Za-z0-9_][A-Za-z0-9._~/-]*$/;
+
 /** A device's name on an app's network (`network.devices[].name`). */
 export const DeviceNameSchema = z
   .string()
@@ -964,10 +970,14 @@ export function checkPlacement(plan: PlacementFields, ctx: z.RefinementCtx): voi
             'is "provider", which requires dns.provider "cloudflare" with dns.proxied: true so the load balancer terminates TLS with Cloudflare\'s origin certificate behind Cloudflare\'s proxy; enable Cloudflare proxy or use kind "edge"',
           );
         }
-        if (plan.scaling.canary?.enabled === true) {
+        if (
+          plan.scaling.canary?.enabled === true &&
+          cap.checkPort === "own" &&
+          !CANARY_BALANCER_HEALTH_PATH.test(plan.app.healthPath ?? "/health")
+        ) {
           issue(
-            ["scaling", "canary", "enabled"],
-            'is refused with scaling.loadBalancer.kind "provider": a managed cloud load balancer forwards directly to each server\'s app-proxy:18090 and skips the front server\'s reverse proxy that assigns the sticky kamal-rollout cookie; disable scaling.canary.enabled or use scaling.loadBalancer.kind "edge"',
+            ["app", "healthPath"],
+            `must be a path of its own, such as /health, with scaling.canary.enabled and a managed load balancer on "${plan.target.provider}": OpsCrew takes a server out of the load by that path before it changes what answers there; give the app a health route without a query, or use scaling.loadBalancer.kind "edge"`,
           );
         }
         if (plan.security?.basicAuth !== undefined) {

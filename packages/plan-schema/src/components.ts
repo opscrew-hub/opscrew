@@ -26,6 +26,7 @@ const RESERVED_NAMES: ReadonlySet<string> = new Set([
   "caddy",
   "sysctl",
   "stamp",
+  "canary-front",
 ]);
 
 /** A name in the app's Compose project and data folders: `worker`, `db`, `mail-2`. */

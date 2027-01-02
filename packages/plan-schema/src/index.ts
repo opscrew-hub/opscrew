@@ -271,6 +271,7 @@ export {
   appCopies,
   appCopyServers,
   BALANCER_CHECK_PATH,
+  CANARY_BALANCER_HEALTH_PATH,
   createdCopies,
   DeviceNameSchema,
   GRANTABLE_KINDS,

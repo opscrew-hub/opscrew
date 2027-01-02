@@ -253,7 +253,7 @@ price line in `plan.cost` before you approve any plan):
 - **Refused clearly elsewhere:** All web copies must be on the same provider, `dns.provider` must
   be `cloudflare` with `dns.domain` set and `dns.proxied: true` (so Cloudflare terminates public
   TLS and OpsCrew uploads a Cloudflare Origin CA certificate to the load balancer), the server must
-  not be shared with another OpsCrew app, and `scaling.canary.enabled` must be off (see below).
+  not be shared with another OpsCrew app.
   Providers without a managed load balancer module in OpsCrew (such as Contabo), unproxied DNS, and
   unknown sizes are refused with a plain-English message.
 - **Public source filtering and Cloudflare bypass:**
@@ -266,7 +266,7 @@ price line in `plan.cost` before you approve any plan):
     `TF_VAR_lb_probe_cidrs` (disclosed in the prepare approval note and never committed to git;
     override with `OPSCREW_LB_PROBE_IPV4`) so Run 2's direct HTTPS origin probe succeeds, and Run 2
     (`active`) drops that `/32` automatically when DNS cuts over.
-  - **Scaleway, OVHcloud, Akamai Cloud (Linode) and UpCloud (filtered to Cloudflare):** the same,
+  - **Every other provider except Hetzner Cloud (filtered to Cloudflare):** the same,
     with the load balancer's own list of allowed addresses (on Linode a Cloud Firewall in front of
     it, which takes Cloudflare's IPv6 ranges too).
   - **Hetzner Cloud (no public LB source filtering — requires `security.httpAllowedFrom: any`):**
@@ -276,15 +276,15 @@ price line in `plan.cost` before you approve any plan):
     WAF. OpsCrew refuses `scaling.loadBalancer.kind: provider` on Hetzner unless you explicitly set
     `security.httpAllowedFrom: any` in `opscrew/plan.yaml` to accept this; use another provider above
     if you require Cloudflare-only source filtering on a managed load balancer, or keep `kind: edge`.
-- **Front-server reverse proxy is skipped (no canary rollouts or HTTP Basic Auth):** Behind a
+- **Front-server reverse proxy is skipped (no HTTP Basic Auth):** Behind a
   managed load balancer, requests flow directly from the load balancer to each web server's
   `app-proxy:18090` over the private network and never pass through the front server's Caddy,
-  nginx, or OpenLiteSpeed proxy. Because of this, both `scaling.canary.enabled: true` (the front
-  proxy is what sets the sticky `kamal-rollout` cookie) and `security.basicAuth` (the front proxy
-  is what enforces HTTP Basic Auth) are refused together with `scaling.loadBalancer.kind: provider`
-  — use `security.cloudflareAccess` instead when protecting an environment behind a managed load
+  nginx, or OpenLiteSpeed proxy. Because of this, `security.basicAuth` (the front proxy is what
+  enforces HTTP Basic Auth) is refused together with `scaling.loadBalancer.kind: provider` — use
+  `security.cloudflareAccess` instead when protecting an environment behind a managed load
   balancer — and custom proxy additions (`opscrew/proxy/additions.*`) and front-server `www`
-  redirects are not on the request path.
+  redirects are not on the request path. [Canary rollouts](#canary-behind-a-managed-load-balancer)
+  work there.
 
 **How traffic, TLS and cutover work:**
 
@@ -495,6 +495,27 @@ Provisioning updates your reverse proxy to set the sticky `kamal-rollout` cookie
 workflow. `opscrew canary start` refuses to run until `scaling.canary.enabled` is true and
 applied.
 
+### Canary behind a managed load balancer
+
+With `scaling.loadBalancer.kind: provider` the commands, shares and approvals are the same, at every
+provider with a load balancer. The load balancer's visitors don't pass the front server's proxy, so
+each web server then runs one more small container, `canary-front` (the same Caddy image, 64 MB),
+which sets the `kamal-rollout` cookie. A visitor keeps one release whichever server the load balancer
+picks, and `opscrew canary abort` gives everyone the release again within seconds, without a change
+at the load balancer. The visitor's address and protocol reach the app as before.
+
+- **The deploy after you turn it on or off** changes what answers the load balancer on each server.
+  One server at a time first leaves the load: its health check fails on purpose until the load
+  balancer has stopped sending and open requests are done. Then the container changes, and the next
+  server waits until this one is counted in again. It takes a few minutes longer, once. An app with
+  one web server (or with all others scaled in) has no one to serve meanwhile, so that deploy
+  interrupts it for a few seconds.
+- **The health path:** except at Akamai Cloud (Linode) and UpCloud, the load balancer asks the app's
+  own health path, so `app.healthPath` must be a path of its own, such as `/health`, not `/`. While a
+  server leaves, it answers that path with an error to everyone.
+- **A deploy that stops in between** leaves at most one server out of the load, and the next deploy
+  brings it back.
+
 ### Start, adjust, promote, or abort a canary
 
 ```bash
@@ -528,7 +549,8 @@ npx opscrew canary abort      # stops routing to the canary and removes the cana
   columns or tables as nullable or with defaults; avoid destructive drops or renames until after
   promotion).
 - **Automatic visitor stickiness via `kamal-rollout` cookie:** When `scaling.canary.enabled` is
-  true, OpsCrew configures your edge proxy (**Caddy**, **nginx**, or **OpenLiteSpeed**) to set a
+  true, OpsCrew configures your edge proxy (**Caddy**, **nginx**, or **OpenLiteSpeed**), or
+  `canary-front` behind a managed load balancer, to set a
   host-only `HttpOnly; SameSite=Lax` (and `Secure` over HTTPS) `kamal-rollout` cookie whenever a
   visitor's request does not already carry one, so visitors stay pinned to either the primary or
   canary version across requests. Note that on a visitor's first response, if your app also emits

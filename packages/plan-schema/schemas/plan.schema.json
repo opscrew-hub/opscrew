@@ -7680,6 +7680,10 @@
               "type": "string",
               "enum": ["prepare", "active"]
             },
+            "canaryFront": {
+              "type": "boolean",
+              "const": true
+            },
             "unfinished": {
               "type": "boolean",
               "const": true
