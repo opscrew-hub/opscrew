@@ -5,6 +5,7 @@ import {
   realSleep,
   withoutCutFirstLines,
 } from "@opscrew/core";
+import { OPSCREW_DRILL_SCHEDULE_COMPONENT } from "./scratch";
 import {
   K8sApiError,
   type K8sClient,
@@ -177,12 +178,16 @@ interface InitStatus {
   lastState?: { terminated?: { exitCode?: number } };
 }
 
-/** Fetches and redacts logs from the pod(s) belonging to a Kubernetes `Job`. */
+/**
+ * Fetches and redacts logs from the pod(s) belonging to a Kubernetes `Job`: of `container`, which a pod
+ * with several needs, else of the one that failed first.
+ */
 export async function fetchJobPodLogs(
   client: K8sClient,
   namespace: string,
   jobName: string,
   tailLines = 200,
+  container?: string,
 ): Promise<string> {
   let pods: K8sResource[];
   try {
@@ -201,7 +206,7 @@ export async function fetchJobPodLogs(
     // Kubernetes' own reason, such as a Pod it evicted: its containers' logs don't have it.
     const why = [status.reason, status.message].filter(Boolean).join(": ");
     if (why !== "") sections.push(client.redact(why));
-    const failed = failedInit(pod);
+    const failed = container ?? failedInit(pod);
     try {
       const raw = await client.requestText({
         method: "GET",
@@ -357,10 +362,18 @@ export async function assertNoOtherRelease(
   if (other !== undefined) throw besideOther(namespace, other, words);
 }
 
-const besideOther = (namespace: string, other: K8sResource, words: JobWords) =>
-  new OpsCrewError("PHASE_PRECONDITION", words.beside(namespace, other.metadata.name), {
-    hint: waitHint(namespace, other, words),
-  });
+const componentOf = ({ metadata }: K8sResource) => metadata.labels?.[OPSCREW_COMPONENT_LABEL];
+
+const besideOther = (namespace: string, other: K8sResource, words: JobWords) => {
+  const { name } = other.metadata;
+  return new OpsCrewError(
+    "PHASE_PRECONDITION",
+    componentOf(other) === OPSCREW_DRILL_SCHEDULE_COMPONENT
+      ? `A scheduled restore drill runs in namespace "${namespace}" (Job "${name}"), so ${words.runs} did not start. Nothing was changed.`
+      : words.beside(namespace, name),
+    { hint: waitHint(namespace, other, words) },
+  );
+};
 
 /** The Job that {@link assertNoOtherRelease} refuses to go on beside. */
 async function otherRelease(
@@ -380,10 +393,24 @@ async function otherRelease(
       { hint: `Run \`opscrew provision\` to write the Job's file again, then ${words.again}.` },
     );
   }
-  const jobs = await client.listResources(namespace, "batch/v1", "Job", {
-    labelSelector: labels.join(","),
-  });
-  return jobs.find((job) => job.metadata.name !== manifest.metadata.name && isJobActive(job));
+  const component = labels.at(-1) as string;
+  // A scheduled restore drill takes a snapshot and loads it: only a release's command goes on beside it.
+  const counted = new Set([
+    component,
+    ...(componentOf(manifest) === "release"
+      ? []
+      : [`${OPSCREW_COMPONENT_LABEL}=${OPSCREW_DRILL_SCHEDULE_COMPONENT}`]),
+  ]);
+  for (const part of counted) {
+    const jobs = await client.listResources(namespace, "batch/v1", "Job", {
+      labelSelector: [...labels.slice(0, -1), part].join(","),
+    });
+    const other = jobs.find(
+      (job) => job.metadata.name !== manifest.metadata.name && isJobActive(job),
+    );
+    if (other !== undefined) return other;
+  }
+  return undefined;
 }
 
 /** How long a finished `Job` of the same name may take to go before the deploy stops. */

@@ -13,13 +13,14 @@ import {
 } from "./database";
 import { K8sPlanSchema } from "./hash";
 import { ownerLabels } from "./ownership";
-import { type PlanK8sInput, planK8s } from "./plan";
+import { type PlanK8sInput, type PlanK8sResult, planK8s } from "./plan";
 import {
   BOOTSTRAP_ROLE_RULES,
   DATABASE_ROLE_RULES,
   expandPolicyRules,
   renderBootstrapRbac,
 } from "./rbac";
+import { OPSCREW_DRILL_SCHEDULE_COMPONENT } from "./scratch";
 import { createK8sClient } from "./transport";
 import {
   K8S_RESOURCE_ROUTES,
@@ -832,5 +833,120 @@ describe("waitForStatefulSet", () => {
       "a",
     );
     expect(message).toContain("its Pod isn't ready");
+  });
+});
+
+describe("the scratch volume of scheduled restore drills", () => {
+  const SCRATCH = "shop-drill-scratch-0a1b2c3d";
+  const scratch = (name = SCRATCH, more: Record<string, string> = {}): K8sResource => ({
+    ...claim(),
+    metadata: {
+      name,
+      namespace: NAMESPACE,
+      uid: `uid-${name}`,
+      labels: {
+        ...ownerLabels(OWNER),
+        [OPSCREW_COMPONENT_LABEL]: OPSCREW_DRILL_SCHEDULE_COMPONENT,
+        ...more,
+      },
+    },
+  });
+  const apply = (client: Parameters<typeof applyK8s>[0], planned: PlanK8sResult) =>
+    applyK8s(client, planned.plan, {
+      approvedHash: planned.hash,
+      allowDestroy: true,
+      confirmPhrase: NAMESPACE,
+    });
+  const off = input({ manifests: [web()], secrets: [] });
+
+  it("goes with the schedule, by its name and uid in the approved plan", async () => {
+    const { client, objects, changes } = namespaceWith([scratch(), web()]);
+    const planned = await planK8s(client, off);
+    expect(planned.plan.deleteScratch).toEqual([{ name: SCRATCH, uid: `uid-${SCRATCH}` }]);
+    expect(planned.hasDestroy).toBe(true);
+    expect(planned.diffs).toContainEqual(
+      expect.objectContaining({
+        ref: expect.objectContaining({ kind: "PersistentVolumeClaim", name: SCRATCH }),
+        change: "delete",
+      }),
+    );
+    await expect(applyK8s(client, planned.plan, { approvedHash: planned.hash })).rejects.toThrow();
+    expect(changes).toEqual([]);
+    await apply(client, planned);
+    expect([...objects.keys()]).toEqual(["Deployment/shop-web"]);
+  });
+
+  it("goes with a destroy that keeps the data, and stays while the plan has it", async () => {
+    const { client } = namespaceWith([scratch(), claim(), secret, web()]);
+    const destroy = await planK8s(client, input({ action: "destroy", manifests: [], secrets: [] }));
+    expect(destroy.plan.deleteScratch?.map(({ name }) => name)).toEqual([SCRATCH]);
+    expect(destroy.plan.deleteVolumes).toBeUndefined();
+    const same = await planK8s(client, { ...off, manifests: [web(), scratch()] });
+    expect(same.plan.deleteScratch).toBeUndefined();
+    for (const action of ["rotate", "rollback"] as const) {
+      expect((await planK8s(client, { ...off, action })).plan.deleteScratch).toBeUndefined();
+    }
+  });
+
+  it("is new without a word about a database that starts empty", async () => {
+    const { client } = namespaceWith([claim(), web()]);
+    const planned = await planK8s(client, { ...off, manifests: [web(), scratch()] });
+    expect(planned.warnings).toEqual([]);
+  });
+
+  /** A database's volume with the labels, and even the name, of a drill's. */
+  it.each([
+    ["has a database's label", [scratch(SCRATCH, { [OPSCREW_DATABASE_LABEL]: "db" })]],
+    ["has another name", [scratch(DB)]],
+    ["has a name that only looks like one", [scratch("shop-drill-scratch-db")]],
+    [
+      "is used by a StatefulSet",
+      [
+        scratch(),
+        object("apps/v1", "StatefulSet", DB, {
+          spec: {
+            template: {
+              spec: { volumes: [{ name: "data", persistentVolumeClaim: { claimName: SCRATCH } }] },
+            },
+          },
+        }),
+      ],
+    ],
+    ["is another app's", [scratch(SCRATCH, ownerLabels({ app: "store", environment: "prod" }))]],
+    [
+      "is another environment's",
+      [scratch(SCRATCH, ownerLabels({ app: "shop", environment: "staging" }))],
+    ],
+  ])("is none that %s", async (_why, live) => {
+    const { client, objects } = namespaceWith([...live, web()]);
+    const planned = await planK8s(client, off);
+    expect(planned.plan.deleteScratch).toBeUndefined();
+
+    // Nor when a plan that was made for another one says so: it is refused, or finds none of that name.
+    const { plan, hash } = await planK8s(namespaceWith([scratch(), web()]).client, off);
+    await apply(client, { plan, hash } as PlanK8sResult).catch(() => undefined);
+    for (const item of live) {
+      expect([...objects.keys()]).toContain(`${item.kind}/${item.metadata.name}`);
+    }
+  });
+
+  it("stays when another one has its name by now", async () => {
+    const { client, objects } = namespaceWith([scratch(), web()]);
+    const planned = await planK8s(client, off);
+    const other = scratch();
+    other.metadata.uid = "another";
+    objects.set(`PersistentVolumeClaim/${SCRATCH}`, other);
+    const { message } = await refusal(apply(client, planned));
+    expect(message).toContain("isn't the drills' scratch volume this plan was made for");
+    expect([...objects.keys()]).toContain(`PersistentVolumeClaim/${SCRATCH}`);
+  });
+
+  it("can't be a database's volume in a plan either, nor go with a rollback", async () => {
+    const { plan } = await planK8s(namespaceWith([scratch(), web()]).client, off);
+    const valid = (more: object) => K8sPlanSchema.safeParse({ ...plan, ...more }).success;
+    expect(valid({})).toBe(true);
+    expect(valid({ deleteScratch: [{ name: DB, uid: "1" }] })).toBe(false);
+    expect(valid({ deleteScratch: [{ name: SCRATCH, uid: "" }] })).toBe(false);
+    expect(valid({ action: "rollback" })).toBe(false);
   });
 });

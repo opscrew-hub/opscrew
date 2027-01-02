@@ -5,6 +5,7 @@ import {
   isDatabaseResource,
   isStatefulSet,
   isVolumeClaim,
+  K8S_VOLUME_CLAIM,
   needsDatabaseRights,
   volumeProblem,
   waitForStatefulSet,
@@ -12,6 +13,7 @@ import {
 import { databaseImage } from "./database-status";
 import { assertNoGitOps } from "./gitops";
 import {
+  deletesAnything,
   type K8sPlan,
   type K8sPlanAction,
   type K8sPlanSecret,
@@ -35,6 +37,7 @@ import {
   runPasswordsJob,
   runReleaseJob,
 } from "./release-job";
+import { assertScratchVolumes } from "./scratch";
 import {
   K8sApiError,
   type K8sClient,
@@ -319,7 +322,7 @@ async function assertSeen(
  *    `containers[].image` back from `opscrew-ci` with `force=true`, once a dry-run without that
  *    image found nothing another manager owns.
  * 9. Waits for `Deployment` rollouts and deletes `prune[]` (NEVER deleting the `Namespace`), then
- *    `deleteVolumes[]`, each only while it is the very volume the plan named.
+ *    `deleteVolumes[]` and `deleteScratch[]`, each only while it is the very volume the plan named.
  */
 export async function applyK8s(
   client: K8sClient,
@@ -357,8 +360,7 @@ export async function applyK8s(
   }
 
   // 3. Destructive confirmation gate.
-  const hasDestroy = valid.prune.length > 0 || valid.action === "destroy";
-  if (hasDestroy) {
+  if (deletesAnything(valid)) {
     const expectedPhrase = options.expectedConfirmPhrase ?? valid.namespace;
     if (options.allowDestroy !== true) {
       throw new OpsCrewError(
@@ -389,6 +391,7 @@ export async function applyK8s(
       requiredRbacRules({
         databases:
           valid.deleteVolumes !== undefined ||
+          valid.deleteScratch !== undefined ||
           needsDatabaseRights([...valid.manifests, ...valid.prune]),
       }),
   );
@@ -398,7 +401,11 @@ export async function applyK8s(
     const { apiVersion, kind, metadata } = volume;
     const ref = { apiVersion, kind, name: metadata.name };
     const live = await client.getResource(valid.namespace, ref);
-    if (live === undefined && valid.newVolumes?.includes(metadata.name) !== true) {
+    if (
+      live === undefined &&
+      isDatabaseResource(volume) &&
+      valid.newVolumes?.includes(metadata.name) !== true
+    ) {
       throw new OpsCrewError(
         "PHASE_PRECONDITION",
         `The volume "${metadata.name}" was in namespace "${valid.namespace}" when this was planned, and is gone now: someone deleted it. OpsCrew would have made a new, empty one in its place. Nothing was changed.`,
@@ -414,6 +421,7 @@ export async function applyK8s(
     }
   }
   await assertSameVolumes(client, valid.namespace, valid, valid.deleteVolumes ?? []);
+  await assertScratchVolumes(client, valid.namespace, valid, valid.deleteScratch ?? []);
   await assertOwnResources(client, valid.namespace, valid, [
     ...[...valid.secrets, valid.passwords?.secret ?? []]
       .flat()
@@ -635,6 +643,11 @@ export async function applyK8s(
     (gone ? deletedVolumes : leavingVolumes).push(volume.name);
   }
   for (const ref of valid.prune.filter(isPassword)) await prune(ref);
+  for (const { name, uid } of valid.deleteScratch ?? []) {
+    changing();
+    // It goes once no drill's pod uses it any more, and nothing here waits for that.
+    await client.deleteResource(valid.namespace, { ...K8S_VOLUME_CLAIM, name }, undefined, { uid });
+  }
   await dropPasswords();
 
   return {

@@ -3,6 +3,8 @@ import { describe, expect, it } from "vitest";
 import { applyK8s } from "./apply";
 import { K8S_PLAN_SCHEMA_VERSION, type K8sPlan, k8sPlanHash } from "./hash";
 import {
+  assertNoDatabaseJob,
+  assertNoOtherRelease,
   fetchJobPodLogs,
   K8sReleaseJobError,
   runReleaseJob,
@@ -845,6 +847,46 @@ describe("runSnapshotJob (feature 125)", () => {
       hint: expect.stringContaining("then run `opscrew snapshot` again"),
     });
     expect(made).toEqual([]);
+  });
+});
+
+describe("a scheduled restore drill (feature 125, D9)", () => {
+  const of = (component: string, name = "shop-job-1") => {
+    const job = makeReleaseJob(name);
+    job.metadata.labels = { ...job.metadata.labels, "opscrew.dev/component": component };
+    return job;
+  };
+  const drill = { ...of("drill-schedule", "shop-drill-dump-29012345"), status: { active: 1 } };
+  const client = createK8sClient(
+    listing(
+      {
+        clusterServer: "https://k8s.example.com:6443",
+        clusterCaSha256: "a".repeat(64),
+        request: async () => ({ status: 404, headers: {}, body: "{}" }),
+      },
+      [drill],
+    ),
+  );
+
+  it.each(["snapshot", "restore", "passwords", "drill", "drill-check"])(
+    "keeps a Job of %s from starting",
+    async (component) => {
+      const words = snapshotJobWords("run it again");
+      await expect(
+        assertNoOtherRelease(client, "shop-prod", of(component), words),
+      ).rejects.toMatchObject({
+        message:
+          'A scheduled restore drill runs in namespace "shop-prod" (Job "shop-drill-dump-29012345"), so the snapshot did not start. Nothing was changed.',
+        hint: expect.stringContaining("Wait until it has ended, then run it again"),
+      });
+    },
+  );
+
+  it("keeps the databases' passwords as they are, and no release command", async () => {
+    await expect(assertNoDatabaseJob(client, "shop-prod", of("passwords"))).rejects.toMatchObject({
+      message: expect.stringContaining("the change of the database's passwords did not start"),
+    });
+    await expect(assertNoOtherRelease(client, "shop-prod", of("release"))).resolves.toBeUndefined();
   });
 });
 

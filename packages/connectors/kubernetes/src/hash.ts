@@ -12,6 +12,8 @@ import {
 export const K8S_PLAN_SCHEMA_VERSION = 1;
 
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
+/** How a drill's scratch volume is named, as no database's volume is. */
+export const SCRATCH_NAME = /^[a-z0-9-]+-drill-scratch-[0-9a-f]{8}$/;
 
 /** Validates that the local value key is at least 16 random bytes (matching Portainer's `values.ts`). */
 export function checkValueKey(key: Uint8Array): void {
@@ -195,6 +197,11 @@ export const K8sPlanSchema = z
       .array(z.strictObject({ name: z.string().min(1), uid: z.string().min(1) }))
       .min(1)
       .optional(),
+    /** The scratch volumes of restore drills that no drill of the plan uses any more, by `uid`. */
+    deleteScratch: z
+      .array(z.strictObject({ name: z.string().regex(SCRATCH_NAME), uid: z.string().min(1) }))
+      .min(1)
+      .optional(),
     /**
      * With `rotate`: the Job that gives the databases their new passwords before any Secret of
      * theirs is written, and the Secret only it reads, which goes after it.
@@ -214,6 +221,13 @@ export const K8sPlanSchema = z
         code: "custom",
         path: ["deleteVolumes"],
         message: "only a destroy deletes a database's volume",
+      });
+    }
+    if (plan.deleteScratch !== undefined && !["apply", "destroy"].includes(plan.action)) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["deleteScratch"],
+        message: "only an apply or a destroy deletes a drill's scratch volume",
       });
     }
     for (const [name, job] of Object.entries({
@@ -247,6 +261,14 @@ export const K8sPlanSchema = z
     }
   });
 export type K8sPlan = z.infer<typeof K8sPlanSchema>;
+
+/** Whether `plan` deletes something, so that its approval takes a typed name too. */
+export const deletesAnything = ({
+  action,
+  prune,
+  deleteScratch,
+}: Pick<K8sPlan, "action" | "prune" | "deleteScratch">): boolean =>
+  action === "destroy" || prune.length > 0 || deleteScratch !== undefined;
 
 /** Validates a `K8sPlan` or throws `OpsCrewError("INVALID_INPUT", ...)`. */
 export function parseK8sPlan(plan: unknown): K8sPlan {

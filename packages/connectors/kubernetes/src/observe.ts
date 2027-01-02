@@ -65,6 +65,7 @@ export interface ObservedHpa {
 /** Summarized `CronJob` (`batch/v1`) state. */
 export interface ObservedCronJob {
   readonly name: string;
+  readonly component?: string;
   readonly schedule: string;
   readonly timeZone?: string;
   readonly suspend: boolean;
@@ -267,8 +268,10 @@ export async function observeNamespaceStatus(
     const spec = asRec(cj.spec);
     const status = asRec(cj.status);
     const active = Array.isArray(status?.active) ? status.active.length : 0;
+    const component = cj.metadata.labels?.[OPSCREW_COMPONENT_LABEL];
     return {
       name: cj.metadata.name,
+      ...(component !== undefined && { component }),
       schedule: typeof spec?.schedule === "string" ? spec.schedule : "",
       ...(typeof spec?.timeZone === "string" && { timeZone: spec.timeZone }),
       suspend: spec?.suspend === true,

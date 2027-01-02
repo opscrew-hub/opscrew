@@ -170,6 +170,7 @@ export {
   runSnapshotJob,
   snapshotJobWords,
 } from "./release-job";
+export { OPSCREW_DRILL_SCHEDULE_COMPONENT } from "./scratch";
 export {
   buildExecEnv,
   buildRequestPath,

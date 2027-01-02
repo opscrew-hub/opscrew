@@ -17,6 +17,7 @@ import {
 } from "./database";
 import { assertNoGitOps } from "./gitops";
 import {
+  deletesAnything,
   K8S_PLAN_SCHEMA_VERSION,
   type K8sPlan,
   type K8sPlanAction,
@@ -30,6 +31,7 @@ import {
 import { isOwnResource, notOwnError, ownerSelector } from "./ownership";
 import { assertNamespaceRbac, type RbacRuleRequirement, requiredRbacRules } from "./rbac";
 import { OPSCREW_PASSWORDS_COMPONENT } from "./release-job";
+import { scratchVolumes } from "./scratch";
 import {
   K8S_NAMESPACE_PATTERN,
   K8sApiError,
@@ -850,10 +852,11 @@ export async function planK8s(client: K8sClient, input: PlanK8sInput): Promise<P
       ? []
       : keptDatabaseResources(ownVolumes, liveOwned, isDesired);
   const others = volumes.filter((volume) => !isDesired(volume));
-  if (newVolumes.length > 0 && others.length > 0) {
-    warnings.push(newVolumeWarning(input.namespace, newVolumes, others));
+  const newDatabases = newVolumes.filter(isDatabaseResource);
+  if (newDatabases.length > 0 && others.length > 0) {
+    warnings.push(newVolumeWarning(input.namespace, newDatabases, others));
   }
-  for (const { metadata } of newVolumes) {
+  for (const { metadata } of newDatabases) {
     const database = metadata.labels?.[OPSCREW_DATABASE_LABEL] ?? "";
     const secret = liveOwned.find(
       (item) =>
@@ -904,7 +907,13 @@ export async function planK8s(client: K8sClient, input: PlanK8sInput): Promise<P
         .map(({ metadata: { name, uid } }) => ({ name, uid: uid ?? "" }))
         .sort((a, b) => a.name.localeCompare(b.name))
     : [];
-  for (const { name } of deleteVolumes) {
+  const deleteScratch = ADDS_ONLY.has(input.action)
+    ? []
+    : (await scratchVolumes(client, input.namespace, input))
+        .filter((volume) => !isDesired(volume))
+        .map(({ metadata: { name, uid } }) => ({ name, uid: uid ?? "" }))
+        .sort((a, b) => a.name.localeCompare(b.name));
+  for (const { name } of [...deleteVolumes, ...deleteScratch]) {
     diffs.push({
       ref: { ...K8S_VOLUME_CLAIM, name },
       change: "delete",
@@ -937,6 +946,7 @@ export async function planK8s(client: K8sClient, input: PlanK8sInput): Promise<P
       newVolumes: newVolumes.map(({ metadata }) => metadata.name).sort(),
     }),
     ...(deleteVolumes.length > 0 && { deleteVolumes }),
+    ...(deleteScratch.length > 0 && { deleteScratch }),
     ...(input.passwords !== undefined && {
       passwords: {
         job: inNamespace(input.passwords.job),
@@ -953,7 +963,7 @@ export async function planK8s(client: K8sClient, input: PlanK8sInput): Promise<P
     conflicts,
     warnings,
     preservedCiImages,
-    hasDestroy: plan.prune.length > 0 || plan.action === "destroy",
+    hasDestroy: deletesAnything(plan),
     kept,
     setAside: setAsideOn(ownVolumes),
     seen,
