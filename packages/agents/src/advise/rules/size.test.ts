@@ -592,7 +592,11 @@ describe("sizeRules: targets", () => {
     const own = ownPlan({ deployed: true });
     const released = {
       ...own,
-      environment: { name: "prod", runner: "none" as const, secrets: "server" as const },
+      environment: {
+        deploySource: { from: "main" as const },
+        runner: "none" as const,
+        secrets: "server" as const,
+      },
     };
     const app = server(reading({ disk: [39, 40] }));
     const [disk] = sized(readingsOf(released, { servers: { app } }));

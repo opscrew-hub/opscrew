@@ -67,6 +67,7 @@ export { updateWorkflows, type WorkflowsUpdateResult } from "./provision/workflo
 export * from "./publish";
 // `opscrew reboot` (issue #200).
 export * from "./reboot";
+export { isReleaseRequest, type ReleaseOptions, type ReleaseResult, releaseApp } from "./release";
 // `opscrew db promote` and `opscrew db replica rebuild` (057).
 export * from "./replica";
 export * from "./retarget";

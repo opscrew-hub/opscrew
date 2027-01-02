@@ -384,7 +384,7 @@ describe("the disk's cleanup hint where the user releases the app (123)", () => 
     const base = testPlan();
     const plan: DeployPlan = {
       ...base,
-      environment: { name: "prod", runner: "none", secrets: "server" },
+      environment: { deploySource: { from: "main" }, runner: "none", secrets: "server" },
     };
     const disk = { usedBytes: 96, freeBytes: 4 };
     const [flag] = resourceFlags(plan, { server: { disk }, containers: [] } as never);

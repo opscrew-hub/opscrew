@@ -34,6 +34,7 @@ export * from "./previews";
 export * from "./provider-backups";
 export * from "./registrars";
 export * from "./registry";
+export * from "./release";
 export * from "./runner-github";
 export * from "./runner-machine";
 export * from "./server-secrets";
