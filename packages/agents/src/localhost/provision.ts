@@ -40,7 +40,6 @@ import {
 } from "../shared";
 import type { AppEnvironment } from "../shared/app-env";
 import { requireBasicAuthSecret } from "../shared/app-secrets";
-import { readableDeployPause } from "../shared/deploy-pause";
 import { applyLocal } from "./apply";
 import { caTrusted } from "./ca";
 import { githubRegistry, type LocalImage, type LocalRegistry, resolveLocalImage } from "./image";
@@ -284,8 +283,6 @@ export async function provisionLocalhost(
     where: { host: LOCAL_SECRETS_RECORD, owner: github.setup.owner, repo: github.setup.repo },
     noun: "app",
   });
-  // Read before the pull request, whose text says what its merge does while they are paused.
-  const paused = await readableDeployPause(github.setup, recorded);
   const published = await publishDeployment(deps, {
     git: github.git,
     github: github.setup,
@@ -296,13 +293,12 @@ export async function provisionLocalhost(
     phase: "provision",
     branch: undefined,
     dependabot: undefined,
-    paused,
     ...(options.recovery !== undefined ? { recovery: options.recovery } : {}),
   });
   const merge = mergeDeploysNote(published.plan, published.published, options.secrets !== false);
   if (secretsStored && merge !== undefined) deps.reporter.info(merge);
   // While a rollback pins the environment, what this run merges deploys only once it resumes.
-  await reportPausedMerge(deps, recorded, paused);
+  await reportPausedMerge(deps, github.setup, recorded, published.published);
   deps.reporter.info(
     `Once the deploy workflow ${plan.cicd.workflowPath} is on ${published.published.base}, \`opscrew runner start --env ${deps.paths.environment}\` runs its deploy job on this computer.`,
   );

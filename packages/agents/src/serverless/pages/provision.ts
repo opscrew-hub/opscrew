@@ -44,7 +44,6 @@ import {
   readValidJson,
   writePlanIfChanged,
 } from "../../shared";
-import { readableDeployPause } from "../../shared/deploy-pause";
 import type { ServerlessProvisionInput } from "../index";
 import { requireSiteValues, storeSiteSecrets } from "../shared";
 import {
@@ -420,8 +419,6 @@ export async function provisionPages(
     command,
     phase: "provision",
   });
-  // Read before the pull request, whose text says what its merge does while they are paused.
-  const paused = await readableDeployPause(github, plan);
   const published = await publishDeployment(deps, {
     git: input.git,
     github,
@@ -432,13 +429,12 @@ export async function provisionPages(
     phase: "provision",
     branch: deployBranch,
     dependabot,
-    paused,
     ...(options.recovery !== undefined ? { recovery: options.recovery } : {}),
   });
   const merge = mergeDeploysNote(published.plan, published.published, options.secrets !== false);
   if (secretsStored && merge !== undefined) deps.reporter.info(merge);
   // While a rollback pins the environment, what this run merges deploys only once it resumes.
-  await reportPausedMerge(deps, plan, paused);
+  await reportPausedMerge(deps, github, plan, published.published);
   // The site is set up again: a pause of its check (a teardown) ends.
   await resumeCheck(deps, github, plan, { command, phase: "provision" });
   if (record.applied) deps.reporter.info(verifyStepNote({ owner, domain, page }));

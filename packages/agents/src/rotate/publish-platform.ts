@@ -9,8 +9,12 @@ import { exists, listText, toPosixRelative } from "@opscrew/core";
 import { type DeployPlan, readArtifact } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { type GitPlatformSetup, platformRepository } from "../provision/git-platform";
-import { commitAndPropose, type DeployBranch, type PublishResult } from "../provision/publish";
-import { deploymentProposal } from "../pull-request/proposal";
+import {
+  branchProposal,
+  commitAndPropose,
+  type DeployBranch,
+  type PublishResult,
+} from "../provision/publish";
 import { planWhere } from "../runners/words";
 import type { RefreshRecoveryResult } from "../secrets/copy";
 import { credentialsRecordFile } from "./record";
@@ -57,6 +61,6 @@ export async function publishPlatformRotation(
     paths,
     what: "the record of the rotation",
     push: true,
-    describe: (facts) => deploymentProposal(deps, { plan, facts, flag, own }),
+    describe: (facts, paused) => branchProposal(deps, plan, facts, { flag, own, paused }),
   });
 }

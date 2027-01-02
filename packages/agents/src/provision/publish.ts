@@ -46,6 +46,7 @@ import {
   onGitHub,
 } from "@opscrew/plan-schema";
 import { cloudProvider } from "@opscrew/providers";
+import { appPaths } from "../apps/list";
 import {
   MANAGED_CLOUD_VARIABLES,
   type ManagedCloudVariable,
@@ -63,8 +64,14 @@ import { type BranchFacts, branchFacts, gitOutput, stagedFacts } from "../pull-r
 import { OUTSIDE_CHECK_WORKFLOW_PATH, ownWorkflows } from "../pull-request/files";
 import { mergeEffect, previewsNext } from "../pull-request/merge-effect";
 import { forgetNewValues, newValuesLine } from "../pull-request/new-values";
-import { deploymentProposal, type Proposal } from "../pull-request/proposal";
+import { pausedMerge, placeOfPlan, samePlan } from "../pull-request/paused";
+import { type CommandWords, deploymentProposal, type Proposal } from "../pull-request/proposal";
 import { proposeChangeRequest } from "../pull-request/propose";
+import {
+  keepProvisionNotes,
+  type ProvisionNotes,
+  readProvisionNotes,
+} from "../pull-request/provision-notes";
 import { setupLines, shorterSetupBodies } from "../pull-request/setup-text";
 import {
   imageRegistry,
@@ -81,7 +88,8 @@ import {
   refreshRecoveryCopy,
 } from "../secrets";
 import { appBranchNames, numberedBranches } from "../shared/app-branches";
-import type { DeployPause } from "../shared/deploy-pause";
+import { type PauseAnswer, type PauseLookup, pauseAnswers } from "../shared/deploy-pause";
+import { reasonOf } from "../shared/errors";
 import { consumeApprovedArtifacts } from "../shared/files";
 import { commitPaths, requireRunnablePipelines } from "../shared/pipeline-commit";
 import { onlyRecordsDiffer } from "../shared/provisioned-plan";
@@ -180,6 +188,8 @@ export interface PublishResult {
    * its pull request merges); absent when nothing was pushed or git could not tell.
    */
   changed?: string[];
+  /** Whether the environment's deploys are paused; absent when nothing was pushed to GitHub. */
+  paused?: PauseAnswer;
 }
 
 /**
@@ -211,7 +221,7 @@ interface DeploySetupBodyOptions {
   /** Whether the deploy secrets are known to be stored (default true). */
   secretsStored?: boolean;
   /** Dependabot's configuration: added in this pull request, or the user's and what it lacks. */
-  dependabot?: DependabotStep;
+  dependabot?: ProvisionNotes["dependabot"];
   /** The recovery copy's path (`copyPath`) when it is in the pull request. */
   recoveryCopy?: string;
   /** What the run checked for the review lists (absent: left to the reviewer). */
@@ -891,7 +901,9 @@ export type BranchGitHub = Omit<GitHubSetup, "api"> & {
 
 /** The GitHub calls a pull request of OpsCrew's makes, and the repository. */
 export type PullRequestGitHub = Omit<BranchGitHub, "api"> & {
-  api: Pick<GitHubSetup["api"], "findOpenPullRequest" | "createPullRequest" | "updatePullRequest">;
+  api: Pick<GitHubSetup["api"], "findOpenPullRequest" | "createPullRequest" | "updatePullRequest"> &
+    // On GitHub alone, for whether the environment's deploys are paused.
+    Partial<Pick<GitHubSetup["api"], "getRepoVariable">>;
 };
 
 /** What to do when destroy opened no pull request: the app is gone already, so no rerun helps. */
@@ -1318,53 +1330,124 @@ async function onlyPlanRecords(
   return onlyRecordsDiffer(committed, current);
 }
 
-/** What the text of a provision's pull request says beyond the plan and what changed. */
-export interface DeploymentTextOptions {
+/** What the text of a command's pull request says beyond the plan and what the branch changes. */
+export interface BranchTextOptions {
+  /** ` --env <name>` for the commands the text names. */
   flag: string;
-  secretsStored: boolean;
-  checks?: ReviewChecks;
-  dependabot?: DependabotStep;
-  agentNote?: string;
-  appNote?: string | undefined;
-  /** What pauses the environment's deploys, when the command read it. */
-  paused?: DeployPause | undefined;
-  /** The first setup's title; by default "OpsCrew: deployment infrastructure for <app>". */
-  setupTitle?: string;
+  /** What the running `opscrew provision` knows; any other command takes the branch's last one's. */
+  notes?: ProvisionNotes;
+  /** What another command's pull request says of its own. */
+  own?: CommandWords;
+  /** What merging does, where the command knows better than the deploy pipeline. */
+  merge?: readonly string[];
+  /** Whether an environment's deploys are paused. */
+  paused: PauseLookup;
+}
+
+/** What the user does before merging, as far as the deploy secrets need it. */
+function secretsNeeded(plan: DeployPlan, flag: string, notes: ProvisionNotes): string[] {
+  if (isManagedCloudTarget(plan.target) && !isCloudHostTarget(plan.target)) {
+    return managedCloudVariableCheck(plan, plan.target.provider);
+  }
+  if (notes.secretsStored) return [];
+  const provision = `**Before merging, run \`opscrew provision${flag}\` in a terminal in the project directory`;
+  return [
+    isOwnSwarmPlan(plan)
+      ? `OpsCrew has no record of storing the build's values in GitHub Actions, so the image would be built without them. ${provision}** to store them.`
+      : `OpsCrew has no record of storing the deploy secrets ${secretsKept(plan)}, so a deploy would fail. ${provision}.**`,
+  ];
+}
+
+/** Whether the branch adds the workflow that deploys `plan` (or, for previews, makes them). */
+const isFirstSetup = (plan: DeployPlan, { changes }: Pick<BranchFacts, "changes">): boolean => {
+  const workflow =
+    plan.environment?.previews !== undefined ? previewWorkflowPath(plan) : plan.cicd.workflowPath;
+  return changes.some(({ path, added }) => added && path === workflow);
+};
+
+/** Without a record of them, the deploy secrets count as not stored: the safe half to say. */
+const NO_NOTES: ProvisionNotes = { secretsStored: false };
+
+/**
+ * What the first setups of other environments on the same branch need before the merge. Their own
+ * text is the one their command wrote, and this one takes its place.
+ */
+async function otherSetups(
+  deps: Pick<PhaseDeps, "paths">,
+  plan: DeployPlan,
+  facts: BranchFacts,
+): Promise<string[]> {
+  const lines: string[] = [];
+  for (const { is } of facts.plans) {
+    if (is.state !== "read" || samePlan(is.plan, plan) || !isFirstSetup(is.plan, facts)) continue;
+    const { app, environment } = is.plan;
+    const { flag } = await planWhere(deps.paths.root, is.plan);
+    const notes =
+      (await readProvisionNotes(appPaths(deps.paths, app.key, environment?.name), (commit) =>
+        facts.commits.includes(commit),
+      )) ?? NO_NOTES;
+    const needs = [
+      ...(homeMode(is.plan) ? [...homeRouterLines(is.plan, flag), ""] : []),
+      ...appNoteLines(notes.appNote),
+      ...secretsNeeded(is.plan, flag, notes),
+    ];
+    lines.push(
+      `This pull request is the first setup of \`${placeOfPlan(is.plan)}\` too.`,
+      "",
+      ...needs,
+      "",
+    );
+  }
+  return lines;
 }
 
 /**
- * The pull request of a provision: the first setup's ({@link deploySetupPullRequestBody}) while it
- * adds the workflow that deploys, else what it changes ({@link deploymentProposal}), with what the
- * user does before merging and the pinned-actions check when a workflow changed.
+ * The pull request of any command that changes `plan`'s deployment: the first setup's
+ * ({@link deploySetupPullRequestBody}) while the branch adds the workflow that deploys, else what it
+ * changes ({@link deploymentProposal}); each with what `opscrew provision` asks the user to do
+ * before merging, also when another command pushes to its branch, and with that command's own words.
  */
-export async function provisionProposal(
+export async function branchProposal(
   deps: Pick<PhaseDeps, "paths" | "redactor" | "version">,
   plan: DeployPlan,
   facts: BranchFacts,
-  options: DeploymentTextOptions,
+  options: BranchTextOptions,
 ): Promise<Proposal> {
-  const { flag, secretsStored, checks, agentNote } = options;
+  const { flag, own } = options;
   const copy = copyPath(deps.paths);
   const { changes } = facts;
-  // The first setup adds the workflow that deploys (or, for previews, the preview workflow); the
-  // plan file may be on the base branch already, as `opscrew adapt` commits it.
-  const workflow =
-    plan.environment?.previews !== undefined ? previewWorkflowPath(plan) : plan.cicd.workflowPath;
-  if (changes.some((change) => change.added && change.path === workflow)) {
-    const body = deploySetupPullRequestBody(plan, deps.version, {
+  const notes =
+    options.notes ??
+    (await readProvisionNotes(deps.paths, (commit) => facts.commits.includes(commit)));
+  const others = await otherSetups(deps, plan, facts);
+  // The plan file may be on the base branch already, as `opscrew adapt` commits it.
+  if (isFirstSetup(plan, facts)) {
+    const known = notes ?? NO_NOTES;
+    const held =
+      options.merge ??
+      [await pausedMerge(deps, { plan, facts, flag, paused: await options.paused(plan) })].filter(
+        (line) => line !== undefined,
+      );
+    const setup = deploySetupPullRequestBody(plan, deps.version, {
       flag,
-      secretsStored,
-      ...(checks !== undefined ? { checks } : {}),
-      ...(options.dependabot !== undefined ? { dependabot: options.dependabot } : {}),
+      ...known,
       ...(changes.some((change) => change.path === copy) ? { recoveryCopy: copy } : {}),
-      ...(agentNote !== undefined ? { agentNote } : {}),
-      appNote: options.appNote,
     });
+    const write = (body: string) =>
+      deps.redactor.redact(
+        [...(own?.intro ?? []).flatMap((line) => [line, ""]), ...others]
+          .concat(held.length === 0 ? [] : [`**For now:** ${held.join(" ")}`, ""], body)
+          .join("\n"),
+      );
     return {
-      title: options.setupTitle ?? `OpsCrew: deployment infrastructure for ${plan.app.name}`,
-      body,
-      shorter: shorterSetupBodies(body),
-      commitMessage: `chore(opscrew): deployment infrastructure for ${plan.app.name}\n\nGenerated by OpsCrew ${deps.version} from ${planFile(plan)}.`,
+      title: known.setupTitle ?? `OpsCrew: deployment infrastructure for ${plan.app.name}`,
+      body: write(setup),
+      shorter: shorterSetupBodies(setup).map(write),
+      app: plan.app.name,
+      paths: changes.map(({ path }) => path),
+      commitMessage:
+        own?.commitMessage ??
+        `chore(opscrew): deployment infrastructure for ${plan.app.name}\n\nGenerated by OpsCrew ${deps.version} from ${planFile(plan)}.`,
     };
   }
   // A server at home whose outside check arrives now: the router's settings come before the merge.
@@ -1373,34 +1456,58 @@ export async function provisionProposal(
     changes.some(({ path, added }) => added && path === OUTSIDE_CHECK_WORKFLOW_PATH)
       ? [...homeRouterLines(plan, flag), ""]
       : [];
-  const provision = `**Before merging, run \`opscrew provision${flag}\` in a terminal in the project directory`;
-  const needed =
-    isManagedCloudTarget(plan.target) && !isCloudHostTarget(plan.target)
-      ? managedCloudVariableCheck(plan, plan.target.provider)
-      : secretsStored
-        ? []
-        : isOwnSwarmPlan(plan)
-          ? [
-              `OpsCrew has no record of storing the build's values in GitHub Actions, so the image would be built without them. ${provision}** to store them.`,
-            ]
-          : [
-              `OpsCrew has no record of storing the deploy secrets ${secretsKept(plan)}, so a deploy would fail. ${provision}.**`,
-            ];
   const workflowChanged = changes.some(({ path }) => ownWorkflows(plan).includes(path));
   return deploymentProposal(deps, {
     plan,
     facts,
-    flag,
-    before: [...router, ...appNoteLines(options.appNote), ...needed],
-    merge: [
-      await mergeEffect(deps, { plan, facts, flag, paused: options.paused }),
+    ...(own === undefined ? {} : { own }),
+    before: [
+      ...others,
+      ...router,
+      ...(notes === undefined
+        ? []
+        : [...appNoteLines(notes.appNote), ...secretsNeeded(plan, flag, notes)]),
+    ],
+    merge: options.merge ?? [
+      await mergeEffect(deps, {
+        plan,
+        facts,
+        flag,
+        paused: options.paused,
+        resumes: own === undefined,
+      }),
       ...appStopLines(plan),
     ],
-    after: [
-      ...(agentNote !== undefined ? [agentNote] : []),
-      ...(workflowChanged ? reviewListLines(workflowItems(checks?.workflow), "label") : []),
-    ],
+    after:
+      notes === undefined
+        ? []
+        : [
+            ...(notes.agentNote !== undefined ? [notes.agentNote] : []),
+            ...(workflowChanged
+              ? reviewListLines(workflowItems(notes.checks?.workflow), "label")
+              : []),
+          ],
   });
+}
+
+/**
+ * `notes` with the paragraph on OpsCrew's agent that an earlier run wrote on `branch`, when this
+ * one has none: only the run that adds or removes the agent has it.
+ */
+export async function withEarlierNotes(
+  deps: PhaseDeps,
+  git: GitClient,
+  at: { branch: string; base: string },
+  notes: ProvisionNotes,
+): Promise<ProvisionNotes> {
+  if (notes.agentNote !== undefined || (await git.currentBranch()) !== at.branch) return notes;
+  const base = (await lastFetchedTip(git, at.base)) ?? at.base;
+  const earlier = await readProvisionNotes(
+    deps.paths,
+    async (commit) =>
+      (await git.isAncestor(commit, "HEAD")) && !(await git.isAncestor(commit, base)),
+  );
+  return earlier?.agentNote === undefined ? notes : { ...notes, agentNote: earlier.agentNote };
 }
 
 /**
@@ -1442,8 +1549,6 @@ export async function publishDeploySetup(
     agentNote?: string;
     /** What the app still needs in its own code (`DeploySetupBodyOptions.appNote`). */
     appNote?: string | undefined;
-    /** What pauses the environment's deploys, when the command read it. */
-    paused?: DeployPause | undefined;
     /**
      * Skip the unmigrated Docker-to-native runtime-switch guard when `opscrew game migrate`
      * itself publishes a migration or abort-restore pull request (issue #632).
@@ -1524,6 +1629,18 @@ export async function publishDeploySetup(
     secrets: await scanSecrets(deps, deps.paths.root, written),
     ...(workflowCheck === undefined ? {} : { workflow: workflowCheck }),
   };
+  const notes = await withEarlierNotes(
+    deps,
+    git,
+    { branch: chosen.branch, base },
+    {
+      secretsStored,
+      checks,
+      ...(input.dependabot !== undefined ? { dependabot: input.dependabot } : {}),
+      ...(input.agentNote !== undefined ? { agentNote: input.agentNote } : {}),
+      ...(input.appNote !== undefined ? { appNote: input.appNote } : {}),
+    },
+  );
   return commitAndPropose(deps, {
     git,
     github,
@@ -1532,16 +1649,8 @@ export async function publishDeploySetup(
     files: recovery,
     paths,
     what: "the deployment files",
-    describe: (facts) =>
-      provisionProposal(deps, plan, facts, {
-        flag,
-        secretsStored,
-        checks,
-        ...(input.dependabot !== undefined ? { dependabot: input.dependabot } : {}),
-        ...(input.agentNote !== undefined ? { agentNote: input.agentNote } : {}),
-        appNote: input.appNote,
-        paused: input.paused,
-      }),
+    notes,
+    describe: (facts, paused) => branchProposal(deps, plan, facts, { flag, notes, paused }),
     push: input.push,
     phase,
   });
@@ -1589,19 +1698,26 @@ export async function hasUnpublishedFiles(
   return diff.exitCode !== 0;
 }
 
+/** Words a commit and a pull request from what they change; `paused` answers for the merge. */
+export type Describe = (facts: BranchFacts, paused: PauseLookup) => Proposal | Promise<Proposal>;
+
+/** For a commit, and for a Git host without a pause. */
+export const NOT_PAUSED: PauseLookup = pauseAnswers(undefined, () => undefined);
+
 /**
  * The message of the commit that takes the staged `paths`, from what they change, with the line that
  * names the new values when a recovery copy is among them ({@link newValuesLine}).
  */
 export async function commitMessage(
-  deps: Pick<PhaseDeps, "paths" | "runner">,
+  deps: Pick<PhaseDeps, "paths" | "redactor" | "runner">,
   paths: readonly string[],
-  describe: (facts: BranchFacts) => Proposal | Promise<Proposal>,
+  describe: Describe,
 ): Promise<{ text: string; facts: BranchFacts; hasCopy: boolean }> {
   const line = await newValuesLine(deps);
   const facts = await stagedFacts(deps, paths, line ?? "");
   const hasCopy = facts.changes.some(({ path }) => path === copyPath(deps.paths));
-  const text = (await describe(facts)).commitMessage;
+  // A commit's message says nothing of the merge, so nobody is asked about a pause for it.
+  const text = deps.redactor.redact((await describe(facts, NOT_PAUSED)).commitMessage);
   return {
     text: hasCopy && line !== undefined ? `${text}\n\n${line}` : text,
     facts,
@@ -1636,6 +1752,34 @@ export async function wholeBranchFacts(
   }
 }
 
+/** The commit this clone is at. */
+export const headCommit = async (deps: Pick<PhaseDeps, "paths" | "runner">): Promise<string> =>
+  (await gitOutput(deps, ["rev-parse", "HEAD"])).trim();
+
+/**
+ * Whether an environment's deploys are paused, for what OpsCrew says of a merge: only GitHub has a
+ * pause, and one line warns when it can't be read.
+ */
+export function pausesOf(
+  deps: Pick<PhaseDeps, "redactor" | "reporter">,
+  github: PullRequestGitHub,
+  plan: Pick<DeployPlan, "cicd">,
+): PauseLookup {
+  const { owner, repo, api } = github;
+  const read = api.getRepoVariable?.bind(api);
+  const from =
+    onGitHub(plan.cicd) && read !== undefined
+      ? { owner, repo, api: { getRepoVariable: read } }
+      : undefined;
+  return pauseAnswers(from, (error) =>
+    deps.reporter.warn(
+      deps.redactor.redact(
+        `OpsCrew could not read whether the deploys are paused (${reasonOf(error)}), so it says "unless its deploys are paused".`,
+      ),
+    ),
+  );
+}
+
 /**
  * The commit, push and pull request every OpsCrew pull request shares: writes `files` and stages
  * `paths`; when none of `paths` is staged, and GitHub has `paths` as the deploy branch this clone is on
@@ -1659,14 +1803,16 @@ export async function commitAndPropose(
   input: {
     git: GitClient;
     github: PullRequestGitHub;
-    plan: Pick<DeployPlan, "cicd" | "environment">;
+    plan: DeployPlan;
     chosen: DeployBranch;
     files: readonly RenderedFile[];
     paths: readonly string[];
     what: string;
     push: boolean;
     phase?: PublishPhase;
-    describe: (facts: BranchFacts) => Proposal | Promise<Proposal>;
+    /** What this `opscrew provision` knows, kept for the next command on the branch. */
+    notes?: ProvisionNotes;
+    describe: Describe;
   },
 ): Promise<PublishResult> {
   const { git, github, plan, chosen } = input;
@@ -1749,6 +1895,9 @@ export async function commitAndPropose(
     }
     deps.reporter.success(`Committed ${input.what} on branch ${branch}.`);
   }
+  if (input.notes !== undefined) {
+    await keepProvisionNotes(deps, commit ?? (await headCommit(deps)), input.notes);
+  }
   const result: PublishResult = {
     branch,
     base,
@@ -1789,6 +1938,9 @@ export async function commitAndPropose(
     decision: "approved",
   });
 
+  // The one read of the pause, which only chooses words: a failure stops nothing.
+  const paused = pausesOf(deps, github, plan);
+  result.paused = await paused(plan);
   const outcome = await proposeChangeRequest(
     deps,
     {
@@ -1797,6 +1949,7 @@ export async function commitAndPropose(
       noun,
       text: gitPlatformByCicdProvider(plan.cicd.provider).changeRequestText,
       ...phase,
+      known: chosen.pullRequest,
       find: () => github.api.findOpenPullRequest(github.owner, github.repo, branch),
       create: ({ title, body }) =>
         github.api.createPullRequest({
@@ -1816,8 +1969,8 @@ export async function commitAndPropose(
           body,
         }),
     },
-    facts === undefined ? undefined : await input.describe(facts),
-    async () => input.describe(committed ?? (await stagedFacts(deps, [], ""))),
+    facts === undefined ? undefined : await input.describe(facts, paused),
+    async () => input.describe(committed ?? (await stagedFacts(deps, [], "")), paused),
   );
   if (outcome.request !== undefined) result.prUrl = outcome.request.url;
   if (!outcome.created) return result;

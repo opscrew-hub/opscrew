@@ -60,8 +60,8 @@ import type { PhaseDeps } from "../context";
 import { workflowBranch } from "../environments/branches";
 import { type BranchFacts, stagedFacts } from "../pull-request/facts";
 import { forgetNewValues } from "../pull-request/new-values";
-import type { Proposal } from "../pull-request/proposal";
 import { proposeChangeRequest, type RequestPlace } from "../pull-request/propose";
+import { keepProvisionNotes } from "../pull-request/provision-notes";
 import { planWhere } from "../runners/words";
 import { type RefreshRecoveryOptions, refreshRecoveryCopy } from "../secrets/copy";
 import { copyPath } from "../secrets/files";
@@ -84,15 +84,19 @@ import {
   platformSecretsScope,
 } from "./platform-environment";
 import {
+  branchProposal,
   commitMessage,
   DEPLOY_SETUP_BRANCH,
   type DeployBranch,
+  type Describe,
   hasUnpublishedFiles,
+  headCommit,
+  NOT_PAUSED,
   type PublishResult,
   type PullRequestGitHub,
-  provisionProposal,
   type RecoveryCopy,
   wholeBranchFacts,
+  withEarlierNotes,
 } from "./publish";
 import { readSecretsRecord } from "./secrets";
 import { consentToSharedSecrets } from "./secrets-consent";
@@ -1102,7 +1106,7 @@ async function commitSetup(
     branch: string;
     paths: readonly string[];
     phase: ProvisionPhase;
-    describe: (facts: BranchFacts) => Promise<Proposal>;
+    describe: Describe;
   },
 ): Promise<{ commit: string; facts: BranchFacts }> {
   const { branch, paths, phase } = input;
@@ -1209,19 +1213,25 @@ export async function publishPlatformDeployment(
   }
   const result: PublishResult = { branch, base, published: true, pushed: false };
   const flag = (await planWhere(deps.paths.root, plan)).flag;
-  const describe = (facts: BranchFacts) =>
-    provisionProposal(deps, plan, facts, {
-      flag,
+  const notes = await withEarlierNotes(
+    deps,
+    git,
+    { branch, base },
+    {
       secretsStored: input.secretsStored,
       setupTitle: `Add OpsCrew deployment setup for ${plan.app.name}`,
       ...(input.agentNote !== undefined ? { agentNote: input.agentNote } : {}),
-    });
+    },
+  );
+  const describe: Describe = (facts, paused) =>
+    branchProposal(deps, plan, facts, { flag, notes, paused });
   let committed: BranchFacts | undefined;
   if (staged) {
     const made = await commitSetup(deps, git, { branch, paths, phase: input.phase, describe });
     result.commit = made.commit;
     committed = made.facts;
   }
+  await keepProvisionNotes(deps, result.commit ?? (await headCommit(deps)), notes);
   if (!input.push) return { plan, published: result };
 
   const files = await Promise.all(
@@ -1255,9 +1265,12 @@ export async function publishPlatformDeployment(
 
   const { request } = await proposeChangeRequest(
     deps,
-    changeRequestPlace(setup, { head: branch, base, phase: input.phase }),
-    facts === undefined ? undefined : await describe(facts),
-    async () => describe(committed ?? (await stagedFacts(deps, [], ""))),
+    {
+      ...changeRequestPlace(setup, { head: branch, base, phase: input.phase }),
+      known: input.branch?.pullRequest,
+    },
+    facts === undefined ? undefined : await describe(facts, NOT_PAUSED),
+    async () => describe(committed ?? (await stagedFacts(deps, [], "")), NOT_PAUSED),
   );
   if (request !== undefined) result.prUrl = request.url;
   return { plan, published: result };

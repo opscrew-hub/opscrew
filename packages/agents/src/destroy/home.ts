@@ -19,8 +19,8 @@ import { deleteLeftName, forgetLeftName, leftNames } from "../home/left";
 import { OUTSIDE_CHECK_PATH, outsideCheckUnused } from "../home/outside-check";
 import { deleteUpdaterRecords } from "../home/records";
 import { cloudflareTokenMissing } from "../provision/credentials";
-import { chooseDeployBranch, commitAndPropose } from "../provision/publish";
-import { deploymentProposal } from "../pull-request/proposal";
+import { branchProposal, chooseDeployBranch, commitAndPropose } from "../provision/publish";
+import { planWhere } from "../runners/words";
 import { gitClient } from "../shared";
 import { hintOf, reasonOf } from "../shared/errors";
 import type { GitHubTarget } from "./common";
@@ -146,8 +146,18 @@ export async function proposeOutsideCheckRemoval(
       what: "the outside check's workflow",
       push: true,
       phase: "destroy",
-      // The app is gone, so merging it deploys nothing.
-      describe: (facts) => deploymentProposal(deps, { plan, facts, flag: "", own, merge: [] }),
+      describe: async (facts, paused) =>
+        branchProposal(deps, plan, facts, {
+          flag: (await planWhere(deps.paths.root, plan)).flag,
+          own,
+          paused,
+          // The app is gone: alone, this deploys nothing, and with a deployment it can't.
+          merge: facts.onlyThisRun
+            ? []
+            : [
+                `\`opscrew destroy\` removed **${plan.app.name}**, so a deploy of it fails until \`opscrew provision\` sets it up again.`,
+              ],
+        }),
     });
     return result.prUrl === undefined
       ? stays(

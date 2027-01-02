@@ -254,7 +254,7 @@ describe.skipIf(!findExecutable("git"))("updateWorkflows on a server with GitHub
     const services = throwingServices(
       only(
         project.github,
-        ["getRepo", "findOpenPullRequest", "createPullRequest", "updatePullRequest"],
+        ["getRepo", "findOpenPullRequest", "createPullRequest", "updatePullRequest", "getRepoVariable"],
         "GitHub",
       ),
     );
@@ -462,6 +462,42 @@ describe.skipIf(!findExecutable("git"))("updateWorkflows on a server with GitHub
   });
 });
 
+describe.skipIf(!findExecutable("git"))("updateWorkflows on a promoted environment", () => {
+  it("never says that the merge deploys the same code", async () => {
+    const plan = DeployPlanSchema.parse({
+      ...testPlan({ deployed: true }),
+      environment: { deploySource: { from: "promote", source: "staging" }, runner: "github" },
+    });
+    const project = await createProject(plan);
+    const github = new FakeGitHub();
+    const deps = await createTestPhaseDeps({
+      root: project.root,
+      runner: gitOnlyRunner(),
+      approvalHandler: new ScriptedApprovalHandler(() => true),
+    });
+    await ensureDeployKey(deps.paths, deps.redactor);
+    await writeArtifact("plan", deps.paths.files.plan, {
+      ...plan,
+      deployment: {
+        ...plan.deployment,
+        provisionedPlanSha256: provisionedPlanSha256(plan, deps.version),
+        provisionedBy: deps.version,
+      },
+    });
+    const services = throwingServices(
+      only(
+        github,
+        ["getRepo", "findOpenPullRequest", "createPullRequest", "getRepoVariable"],
+        "GitHub",
+      ),
+    );
+    await updateWorkflows(deps, { services });
+    expect(github.pulls[0]?.body).toContain("`opscrew promote --to prod`");
+    expect(github.pulls[0]?.body).not.toContain("the same code once");
+    expect(deps.reporter.text()).not.toContain("the same code once");
+  });
+});
+
 describe.skipIf(!findExecutable("git"))("updateWorkflows on a preview environment", () => {
   it("writes the preview workflow and says what merging it does for pull requests", async () => {
     const project = await createProject(testPlan());
@@ -489,7 +525,7 @@ describe.skipIf(!findExecutable("git"))("updateWorkflows on a preview environmen
 
     const result = await updateWorkflows(deps, {
       services: throwingServices(
-        only(github, ["getRepo", "findOpenPullRequest", "createPullRequest"], "GitHub"),
+        only(github, ["getRepo", "findOpenPullRequest", "createPullRequest", "getRepoVariable"], "GitHub"),
       ),
     });
     expect(result.written).toEqual([".github/workflows/opscrew-preview.yml"]);

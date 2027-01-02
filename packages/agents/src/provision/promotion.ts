@@ -43,7 +43,7 @@ import { workflowBranch } from "../environments/branches";
 import { commandFlags } from "../environments/choice";
 import { moveShell } from "../move/shells";
 import type { BranchFacts } from "../pull-request/facts";
-import { deploymentProposal, type Proposal } from "../pull-request/proposal";
+import type { Proposal } from "../pull-request/proposal";
 import { primaryServer } from "../replica/bootstrap";
 import { PROMOTE_COMMAND } from "../replica/commands";
 import {
@@ -76,7 +76,7 @@ import {
   storageVariableKind,
 } from "../shared/app-env";
 import { GeneratedValuesSchema, generatedValuesFile } from "../shared/app-secrets";
-import { deployPauseOf, readableDeployPause } from "../shared/deploy-pause";
+import { deployPauseOf, type PauseLookup, readableDeployPause } from "../shared/deploy-pause";
 import { reasonOf } from "../shared/errors";
 import { readEncryptedEnvNames } from "../shared/values-file";
 import { linksServer, STORAGE_SERVER_NAMES } from "../storage-server/values";
@@ -85,6 +85,7 @@ import { type GitHubSetup, setupGitHub } from "./credentials";
 import { cloudflareMoveNext } from "./guard";
 import { droppedRuntime } from "./offered-runtime";
 import {
+  branchProposal,
   chooseDeployBranch,
   commitAndPropose,
   type PublishResult,
@@ -225,12 +226,11 @@ async function promotedFiles(run: Run): Promise<RenderedFile[]> {
 }
 
 /** The pull request of the promotion's files. */
-async function proposal(run: Run, facts: BranchFacts): Promise<Proposal> {
+async function proposal(run: Run, facts: BranchFacts, paused: PauseLookup): Promise<Proposal> {
   const { deps, plan, databases } = run;
   const subject = `the promotion of ${listText(databases)} for ${plan.app.name}`;
-  return deploymentProposal(deps, {
-    plan,
-    facts,
+  return branchProposal(deps, plan, facts, {
+    paused,
     flag: (await planWhere(deps.paths.root, plan)).flag,
     own: {
       title: `OpsCrew: ${subject}`,
@@ -608,7 +608,7 @@ async function publish(run: Run, files: readonly RenderedFile[]): Promise<Publis
     what: FILES,
     push: options.push !== false,
     phase: "provision",
-    describe: (facts) => proposal(run, facts),
+    describe: (facts, paused) => proposal(run, facts, paused),
   });
 }
 

@@ -20,9 +20,13 @@ import {
   usesDirectPlatformSecrets,
 } from "../provision/git-platform";
 import { requireNoCloudflareMove } from "../provision/guard";
-import { chooseDeployBranch, commitAndPropose, type PullRequestGitHub } from "../provision/publish";
+import {
+  branchProposal,
+  chooseDeployBranch,
+  commitAndPropose,
+  type PullRequestGitHub,
+} from "../provision/publish";
 import type { ProvisionServices } from "../provision/types";
-import { deploymentProposal } from "../pull-request/proposal";
 import { planWhere } from "../runners/words";
 import { rotateRecoveryKey } from "../secrets/copy";
 import { copyPath } from "../secrets/files";
@@ -180,7 +184,7 @@ export async function publishRotatedKey(
     files,
     paths,
     what: "the recovery copy with its new key",
-    describe: (facts) => deploymentProposal(deps, { plan, facts, flag, own }),
+    describe: (facts, paused) => branchProposal(deps, plan, facts, { flag, own, paused }),
     push: true,
   });
   const published =

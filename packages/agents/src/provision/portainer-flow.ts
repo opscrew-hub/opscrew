@@ -141,7 +141,6 @@ import {
   type DeployPause,
   deployPauseOf,
   namedPauseOf,
-  readableDeployPause,
   rotationPauseRefusal,
 } from "../shared/deploy-pause";
 import { checkDockerFor32Bit, PORTAINER_DOCKER_HINT } from "../shared/docker-32bit";
@@ -2249,8 +2248,6 @@ export async function provisionPortainer(
   });
 
   // 9. Commit, push and open the pull request.
-  // Read before the pull request, whose text says what its merge does while they are paused.
-  const paused = await readableDeployPause(github, plan);
   const published = await publishDeployment(deps, {
     git,
     github,
@@ -2261,7 +2258,6 @@ export async function provisionPortainer(
     phase,
     branch: deployBranch,
     dependabot,
-    paused,
     ...(recovery !== undefined ? { recovery } : {}),
     ...(recoveryCopy !== undefined ? { recoveryCopy } : {}),
   });
@@ -2273,7 +2269,7 @@ export async function provisionPortainer(
   const merge = mergeDeploysNote(plan, published.published, options.secrets !== false);
   if (secretsStored && merge !== undefined) deps.reporter.info(merge);
   // While a rollback pins the environment, what this run merges deploys only once it resumes.
-  await reportPausedMerge(deps, plan, paused);
+  await reportPausedMerge(deps, github, plan, published.published);
   // The environment is set up again: a pause of its check (a teardown) ends.
   await resumeCheck(deps, github, plan, { command, phase });
   return {

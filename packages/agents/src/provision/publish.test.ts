@@ -1,10 +1,11 @@
-import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { CommandRunner } from "@opscrew/contracts";
 import {
   agePostQuantumAvailable,
   findExecutable,
+  OpsCrewError,
   generateAgeIdentity,
   shortAgeRecipient,
 } from "@opscrew/core";
@@ -14,6 +15,9 @@ import { describe, expect, it } from "vitest";
 import { FAKE_SOPS, FakeSops } from "../secrets/__fixtures__/fake-sops";
 import { provisionedFiles, VALUES, writeLocal } from "../secrets/__fixtures__/world";
 import { gitClient } from "../shared";
+import { noteNewValues } from "../pull-request/new-values";
+import { publishRotatedKey } from "../rotate/addons";
+import { appPaths } from "../apps/list";
 import {
   createProject,
   createTestPhaseDeps,
@@ -64,6 +68,9 @@ async function provisioned() {
       recipient?: string;
       paths?: string[];
       recoveryCopy?: RecoveryCopy;
+      secretsStored?: boolean;
+      appNote?: string;
+      agentNote?: string;
     } = {},
   ) =>
     publishDeploySetup(deps, {
@@ -77,6 +84,9 @@ async function provisioned() {
         ? { recovery: { recipient: async () => options.recipient } }
         : {}),
       ...(options.recoveryCopy !== undefined ? { recoveryCopy: options.recoveryCopy } : {}),
+      ...(options.secretsStored !== undefined ? { secretsStored: options.secretsStored } : {}),
+      ...(options.appNote !== undefined ? { appNote: options.appNote } : {}),
+      ...(options.agentNote !== undefined ? { agentNote: options.agentNote } : {}),
     });
   /** Writes the deploy workflow (`content`), which the first setup adds. */
   const writeWorkflow = async (content = "name: deploy\n") => {
@@ -84,7 +94,7 @@ async function provisioned() {
     await writeFile(join(project.root, workflowPath), content);
   };
   /** The first setup's run: the plan and the deploy workflow. */
-  const firstSetup = async (options: { keyOut?: string } = {}) => {
+  const firstSetup = async (options: Omit<Parameters<typeof publish>[0], "paths"> = {}) => {
     await writeWorkflow();
     return publish({ ...options, paths: ["opscrew/plan.yaml", workflowPath] });
   };
@@ -481,6 +491,185 @@ describe.skipIf(!findExecutable("git"))("publishDeploySetup and the plan's recor
     await p.publish();
     expect(await p.committed()).toEqual(["opscrew/plan.yaml"]);
     expect(p.github.pulls[0]?.title).toBe("OpsCrew: the deployment plan for shop");
+  });
+});
+
+describe.skipIf(!findExecutable("git"))("another command on the first setup's branch", () => {
+  /** An open first setup with a recovery copy, whose key `rotate` then replaces. */
+  async function rotated(options: { forget?: boolean } = {}) {
+    const p = await provisioned();
+    await p.firstSetup({
+      keyOut: join(p.keys, "age-key.txt"),
+      secretsStored: false,
+      appNote: "the app needs a `/health` page.",
+    });
+    const [first] = p.github.pulls;
+    p.github.openPulls.set(DEPLOY_SETUP_BRANCH, { ...OPEN, ...first });
+    if (options.forget === true) {
+      await rm(join(p.deps.paths.projectHomeDir, "pull_request_notes.json"));
+    }
+    await publishRotatedKey(p.deps, {
+      git: gitClient(p.deps),
+      repository: { api: p.github, owner: "acme", repo: "shop", defaultBranch: "main" },
+      plan: p.plan,
+      keyOut: join(p.keys, "new.txt"),
+      backup: null,
+    });
+    return { first, update: p.github.pullUpdates.at(-1) };
+  }
+
+  it("adds its own words above the setup's, which stay whole", async () => {
+    const { first, update } = await rotated();
+    expect(update?.title).toBe("OpsCrew: deployment infrastructure for shop");
+    const body = update?.body ?? "";
+    expect(body).toContain("Until the merge its old key opens it, then only the new one does");
+    expect(body).toContain("**Before merging:** the app needs a `/health` page.");
+    expect(body).toContain(
+      "**Before merging, run `opscrew provision` in a terminal in the project directory.**",
+    );
+    // Every line the first setup had is still there.
+    for (const line of (first?.body ?? "").split("\n")) expect(body).toContain(line);
+  });
+
+  it("says to run provision first on a computer that doesn't know whether the secrets are stored", async () => {
+    const { update } = await rotated({ forget: true });
+    expect(update?.body).toContain(
+      "This pull request adds the deployment setup that OpsCrew generated from `opscrew/plan.yaml` for **shop**",
+    );
+    expect(update?.body).toContain(
+      "**Before merging, run `opscrew provision` in a terminal in the project directory.**",
+    );
+  });
+
+  it("keeps what an earlier run said of OpsCrew's agent", async () => {
+    const p = await provisioned();
+    await p.firstSetup({ agentNote: "It installs OpsCrew's read-only agent." });
+    p.github.openPulls.set(DEPLOY_SETUP_BRANCH, { ...OPEN, ...p.github.pulls[0] });
+    await writeFile(join(p.root, "opscrew", "RUNBOOK.md"), "# Runbook\n");
+    await p.publish({ paths: ["opscrew/RUNBOOK.md"] });
+    expect(p.github.pullUpdates.at(-1)?.body).toContain("It installs OpsCrew's read-only agent.");
+  });
+
+  it("names the first setup of another environment, with what it needs before the merge", async () => {
+    const p = await provisioned();
+    await p.firstSetup();
+    p.github.openPulls.set(DEPLOY_SETUP_BRANCH, { ...OPEN, ...p.github.pulls[0] });
+    const workflowPath = ".github/workflows/opscrew-deploy-staging.yml";
+    const staging = DeployPlanSchema.parse({
+      ...p.plan,
+      environment: { name: "staging", deploySource: { from: "main" }, runner: "github" },
+      cicd: { ...p.plan.cicd, workflowPath },
+    });
+    const deps = { ...p.deps, paths: appPaths(p.deps.paths, undefined, "staging") };
+    await writeArtifact("plan", deps.paths.files.plan, staging);
+    await writeFile(join(p.root, workflowPath), "name: deploy staging\n");
+    await publishDeploySetup(deps, {
+      git: gitClient(deps),
+      github: { api: p.github, owner: "acme", repo: "shop", defaultBranch: "main" },
+      plan: staging,
+      paths: ["opscrew/environments/staging/plan.yaml", workflowPath],
+      push: true,
+      secretsStored: false,
+    });
+    expect(p.github.pullUpdates.at(-1)?.body).toContain(
+      "This pull request is the first setup of `prod` too.",
+    );
+
+    // And the other way around, with what staging still needs.
+    await writeFile(join(p.root, "opscrew", "RUNBOOK.md"), "# Runbook\n");
+    await p.publish({ paths: ["opscrew/RUNBOOK.md"] });
+    const body = p.github.pullUpdates.at(-1)?.body;
+    expect(body).toContain("This pull request is the first setup of `staging` too.");
+    expect(body).toContain("**Before merging, run `opscrew provision --env staging` in a terminal");
+  });
+});
+
+describe.skipIf(!findExecutable("git"))("publishDeploySetup while deploys may be paused", () => {
+  const PAUSED = JSON.stringify({
+    "shop/prod": { reason: "move", since: "2026-10-11T12:00:00.000Z" },
+  });
+
+  /** A later run after the merged first setup, which opens a new pull request. */
+  async function later(prepare: (github: FakeGitHub) => void) {
+    const p = await provisioned();
+    await p.firstSetup();
+    await p.merge();
+    prepare(p.github);
+    await p.writeWorkflow("name: deploy v2\n");
+    const published = await p.publish({ paths: [p.workflowPath] });
+    return { ...p, published, body: p.github.pulls[0]?.body };
+  }
+
+  it("says so instead of that the merge deploys, whichever command publishes", async () => {
+    const { body, published } = await later((github) => {
+      github.variables.set("OPSCREW_DEPLOY_PAUSED", PAUSED);
+    });
+    expect(published.paused).toMatchObject({ reason: "move" });
+    expect(body).toContain("The deploys of `prod` are paused for a move's maintenance window.");
+    expect(body).not.toContain("Merging this deploys the app");
+  });
+
+  it("publishes and warns once when GitHub can't say", async () => {
+    let reads = 0;
+    const { body, published, deps } = await later((github) => {
+      github.getRepoVariable = async () => {
+        reads += 1;
+        throw new OpsCrewError("PROVIDER_ERROR", "GitHub answered 502.");
+      };
+    });
+    expect(published).toMatchObject({ pushed: true, paused: "unknown" });
+    expect(reads).toBe(1);
+    expect(body).toContain("Merging this deploys the app, unless its deploys are paused.");
+    expect(
+      deps.reporter.lines.filter(({ message }) => message.includes("whether the deploys are")),
+    ).toEqual([
+      {
+        level: "warn",
+        message:
+          'OpsCrew could not read whether the deploys are paused (GitHub answered 502), so it says "unless its deploys are paused".',
+      },
+    ]);
+  });
+
+  it("says it without a warning when the token may not read it", async () => {
+    const { body, deps } = await later((github) => {
+      github.getRepoVariable = async () => {
+        throw new OpsCrewError("CREDENTIALS_INVALID", "no Variables: read");
+      };
+    });
+    expect(body).toContain("Merging this deploys the app, unless its deploys are paused.");
+    expect(deps.reporter.text()).not.toContain("whether the deploys are paused");
+  });
+});
+
+describe.skipIf(!findExecutable("git"))("publishDeploySetup and new values", () => {
+  const NEW = "New values for";
+  const values = (app: Record<string, string>) => ({ app, build: {} });
+
+  it("names them once, in the commit that carries the recovery copy", async () => {
+    const p = await provisioned();
+    await p.firstSetup();
+    await p.merge();
+    await noteNewValues(p.deps, values({ API_KEY: "a" }), values({ API_KEY: "b" }));
+
+    // A commit without the copy brings no value: nothing is said, and the name waits.
+    await writeFile(join(p.root, "opscrew", "RUNBOOK.md"), "# Runbook\n");
+    const { branch } = await p.publish({ paths: ["opscrew/RUNBOOK.md"] });
+    expect(await p.git(p.root, "log", "-1", "--format=%B")).not.toContain("OpsCrew-New-Values");
+    expect(p.github.pulls[0]?.body).not.toContain(NEW);
+
+    p.github.openPulls.set(branch, { ...OPEN, ...p.github.pulls[0] });
+    await p.publish({ keyOut: join(p.keys, "age-key.txt") });
+    expect(await p.git(p.root, "log", "-1", "--format=%B")).toContain(
+      "OpsCrew-New-Values: prod: API_KEY",
+    );
+    expect(p.github.pullUpdates.at(-1)?.body).toMatch(/New values for[^\n]*`API_KEY`/);
+
+    // A further run brings none, and the pull request still names the first one's.
+    await writeFile(join(p.root, "opscrew", "RUNBOOK.md"), "# Runbook v2\n");
+    await p.publish({ paths: ["opscrew/RUNBOOK.md"] });
+    expect(await p.git(p.root, "log", "-1", "--format=%B")).not.toContain("OpsCrew-New-Values");
+    expect(p.github.pullUpdates.at(-1)?.body).toMatch(/New values for[^\n]*`API_KEY`/);
   });
 });
 

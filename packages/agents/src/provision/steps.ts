@@ -41,6 +41,7 @@ import {
   type DeployBranch,
   localDeployBranch,
   type PublishResult,
+  pausesOf,
   publishDeploySetup,
   type RecoveryCopy,
 } from "./publish";
@@ -287,8 +288,6 @@ export async function publishDeployment(
     agentNote?: string | undefined;
     /** What the app still needs in its own code, for the pull request. */
     appNote?: string | undefined;
-    /** What pauses the environment's deploys, when the command read it, for the pull request. */
-    paused?: DeployPause | undefined;
   },
 ): Promise<{ plan: DeployPlan; published: PublishResult }> {
   await writePlanIfChanged(deps, input.plan);
@@ -306,7 +305,6 @@ export async function publishDeployment(
     ...(input.recoveryCopy !== undefined ? { recoveryCopy: input.recoveryCopy } : {}),
     ...(input.agentNote !== undefined ? { agentNote: input.agentNote } : {}),
     appNote: input.appNote,
-    paused: input.paused,
   });
   return { plan: input.plan, published };
 }
@@ -386,13 +384,18 @@ export async function pausedMergeNote(
   return `The deploys of ${checkEnvironmentKey(plan)} are paused since ${pause.since}: ${pinnedText(pause)}. The merged files deploy only after ${deploys}.`;
 }
 
-/** Reports {@link pausedMergeNote}; nothing when no rollback or rotation pauses the deploys. */
+/**
+ * Reports {@link pausedMergeNote} for the pause the publishing read, or read here when it pushed
+ * nothing; nothing when no rollback or rotation pauses the deploys, or GitHub didn't say.
+ */
 export async function reportPausedMerge(
   deps: Pick<PhaseDeps, "paths" | "reporter" | "redactor">,
+  github: GitHubSetup,
   plan: DeployPlan,
-  pause: DeployPause | undefined,
+  published: Pick<PublishResult, "paused">,
 ): Promise<void> {
-  const note = await pausedMergeNote(deps, plan, pause);
+  const pause = published.paused ?? (await pausesOf(deps, github, plan)(plan));
+  const note = await pausedMergeNote(deps, plan, typeof pause === "object" ? pause : undefined);
   if (note !== undefined) deps.reporter.info(note);
 }
 

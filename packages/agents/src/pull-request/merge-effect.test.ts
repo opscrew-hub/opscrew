@@ -1,14 +1,16 @@
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
+import { type DeployPlan, DeployPlanSchema, serializeArtifact } from "@opscrew/plan-schema";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { PhaseDeps } from "../context";
 import { keepPendingRotation } from "../rotate/values-pending";
-import type { DeployPause } from "../shared/deploy-pause";
+import type { DeployPause, PauseAnswer } from "../shared/deploy-pause";
 import { createTestPhaseDeps, testPlan } from "../testing";
 import type { PlanFacts } from "./facts";
 import { mergeEffect } from "./merge-effect";
+
+const PLAN_FILE = "opscrew/plan.yaml";
 
 describe("mergeEffect", () => {
   let root: string;
@@ -29,13 +31,21 @@ describe("mergeEffect", () => {
     plan: DeployPlan,
     changed: string[],
     plans: PlanFacts[] = [],
-    o: { paused?: DeployPause; deps?: Pick<PhaseDeps, "paths" | "redactor"> } = {},
+    o: {
+      paused?: PauseAnswer;
+      /** The answer for every other environment. */
+      others?: PauseAnswer;
+      resumes?: boolean;
+      deps?: Pick<PhaseDeps, "paths" | "redactor">;
+    } = {},
   ) =>
     mergeEffect(o.deps ?? (await createTestPhaseDeps({ root })), {
       plan,
       facts: { changes: changed.map((path) => ({ path, added: false })), plans },
       flag: "",
-      paused: o.paused,
+      paused: async (one) =>
+        (one.environment?.name === plan.environment?.name ? o.paused : o.others) ?? "none",
+      ...(o.resumes === undefined ? {} : { resumes: o.resumes }),
     });
   const on = (environment: NonNullable<DeployPlan["environment"]>, workflowPath: string) =>
     DeployPlanSchema.parse({
@@ -115,7 +125,7 @@ describe("mergeEffect", () => {
       const plan = testPlan();
       await workflow(plan, [PLAN]);
       expect(await effect(plan, [PLAN], [], { paused: ROLLBACK })).toBe(
-        "Deploys are paused after a rollback, so merging this doesn't deploy the app until `opscrew rollback --resume --deploy` resumes them.",
+        "The deploys of `prod` are paused after a rollback, so merging this doesn't deploy the app until `opscrew rollback --resume --deploy` resumes them.",
       );
       // A merge that starts no deploy anyway still says so.
       expect(await effect(plan, ["opscrew/RUNBOOK.md"], [], { paused: ROLLBACK })).toContain(
@@ -129,7 +139,7 @@ describe("mergeEffect", () => {
         ".github/workflows/opscrew-deploy.yml",
       );
       expect(await effect(plan, [PLAN], [], { paused: ROLLBACK })).toBe(
-        "Deploys are paused after a rollback, and `opscrew promote --to prod` refuses until `opscrew rollback --resume` resumes them.",
+        "The deploys of `prod` are paused after a rollback, and `opscrew promote --to prod` refuses until `opscrew rollback --resume` resumes them.",
       );
     });
 
@@ -156,7 +166,7 @@ describe("mergeEffect", () => {
           ],
           { paused: ROLLBACK },
         ),
-      ).toMatch(/^Deploys are paused after a rollback, .* It deploys `staging`\.$/);
+      ).toMatch(/^The deploys of `prod` are paused after a rollback, .* It does deploy `staging`\.$/);
     });
 
     it("for a rotation begun on another computer, says where it ends", async () => {
@@ -164,7 +174,7 @@ describe("mergeEffect", () => {
       await workflow(plan, [PLAN]);
       const paused: DeployPause = { reason: "rotation", since, hash: "a".repeat(64) };
       expect(await effect(plan, [PLAN], [], { paused })).toBe(
-        "Deploys are paused for a credential rotation's window, begun on another computer: `opscrew rotate` with its services, or with `--undo`, ends it there. Until then, merging this doesn't deploy the app.",
+        "The deploys of `prod` are paused for a credential rotation's window, begun on another computer: `opscrew rotate` with its services, or with `--undo`, ends it there. Until then, merging this doesn't deploy the app.",
       );
     });
 
@@ -178,7 +188,7 @@ describe("mergeEffect", () => {
       expect(await effect(plan, [PLAN], [], { deps })).toBe("Merging this deploys the app.");
       await keepPendingRotation(deps, { ...pending, step: "started" });
       expect(await effect(plan, [PLAN], [], { deps })).toBe(
-        "Deploys are paused for a credential rotation's window: `opscrew rotate db` or `opscrew rotate db --undo` ends it. Until then, merging this doesn't deploy the app.",
+        "The deploys of `prod` are paused for a credential rotation's window: `opscrew rotate db` or `opscrew rotate db --undo` ends it. Until then, merging this doesn't deploy the app.",
       );
       // One that runs on this computer pauses no deploy.
       await keepPendingRotation(deps, { ...pending, step: "started", target: "localhost" });
@@ -191,19 +201,103 @@ describe("mergeEffect", () => {
       await workflow(plan, [PLAN]);
       const paused: DeployPause = { reason: "promote", since };
       expect(await effect(is, [PLAN], [own(plan, is)], { paused })).toBe(
-        "Deploys are paused for a database's promotion, so merging this doesn't deploy the app until `opscrew provision` runs again after the merge.",
+        "The deploys of `prod` are paused for a database's promotion, so merging this doesn't deploy the app until `opscrew provision` runs again after the merge.",
       );
-      // The run that opens this one resumes them.
-      expect(await effect(is, [PLAN], [own(is, is)], { paused })).toBe(
+      // The provision that opens this one resumes them; another command doesn't.
+      expect(await effect(is, [PLAN], [own(is, is)], { paused, resumes: true })).toBe(
         "Merging this deploys the app.",
+      );
+      expect(await effect(is, [PLAN], [], { paused })).toBe(
+        "The deploys of `prod` are paused for a database's promotion, so merging this doesn't deploy the app until `opscrew provision` runs again.",
       );
     });
 
-    it("keeps its sentence for a pause whose command ends it in the same run", async () => {
+    it("for a move and for PostgreSQL maintenance, says what ends each", async () => {
       const plan = testPlan();
       await workflow(plan, [PLAN]);
       expect(await effect(plan, [PLAN], [], { paused: { reason: "move", since } })).toBe(
-        "Merging this deploys the app.",
+        "The deploys of `prod` are paused for a move's maintenance window. Until that move ends, merging this doesn't deploy the app.",
+      );
+      const paused: DeployPause = { reason: "postgres-rebuild", since, hash: "a".repeat(64) };
+      expect(await effect(plan, [PLAN], [], { paused })).toBe(
+        "The deploys of `prod` are paused for PostgreSQL maintenance, so merging this doesn't deploy the app until `opscrew provision` finishes it.",
+      );
+    });
+
+    it("says so when nobody could tell whether they are paused", async () => {
+      const plan = testPlan();
+      await workflow(plan, [PLAN]);
+      expect(await effect(plan, [PLAN], [], { paused: "unknown" })).toBe(
+        "Merging this deploys the app, unless its deploys are paused.",
+      );
+    });
+
+    it("doesn't name another paused environment as deployed", async () => {
+      const plan = testPlan();
+      const staging = on(
+        { name: "staging", deploySource: { from: "main" }, runner: "github" },
+        ".github/workflows/opscrew-deploy-staging.yml",
+      );
+      const file = "opscrew/environments/staging/plan.yaml";
+      const facts: PlanFacts[] = [
+        { file, place: "staging", was: { state: "missing" }, is: { state: "read", plan: staging } },
+      ];
+      await workflow(plan, [PLAN]);
+      await workflow(staging, [file]);
+      expect(await effect(plan, [PLAN, file], facts, { others: ROLLBACK })).toBe(
+        "Merging this deploys the app. The deploys of `staging` are paused.",
+      );
+      expect(await effect(plan, [file], facts, { others: ROLLBACK })).toBe(
+        "Merging this starts no deploy. The deploys of `staging` are paused.",
+      );
+      expect(await effect(plan, [PLAN, file], facts, { others: "unknown" })).toBe(
+        "Merging this deploys the app. It deploys `staging` too, unless their deploys are paused.",
+      );
+    });
+  });
+
+  describe("on a Git host without a path filter", () => {
+    const gitlab = (environment: NonNullable<DeployPlan["environment"]>, workflowPath: string) => {
+      const plan = on(environment, workflowPath);
+      return { ...plan, cicd: { ...plan.cicd, provider: "gitlab-ci" as const } };
+    };
+    const main = { deploySource: { from: "main" as const }, runner: "github" as const };
+
+    it("names every environment on the branch, also ones the branch doesn't change", async () => {
+      const prod = gitlab(main, ".gitlab-ci.yml");
+      const staging = gitlab({ ...main, name: "staging" }, ".gitlab/opscrew-deploy-staging.yml");
+      const later = gitlab({ ...main, name: "later" }, ".gitlab/opscrew-deploy-later.yml");
+      const deps = await createTestPhaseDeps({ root });
+      for (const plan of [prod, staging, later]) {
+        const name = plan.environment?.name;
+        const folder = name === undefined ? "opscrew" : `opscrew/environments/${name}`;
+        await mkdir(join(root, folder), { recursive: true });
+        await writeFile(join(root, folder, "plan.yaml"), serializeArtifact("plan", plan));
+      }
+      await workflow(prod, []);
+      await workflow(staging, []);
+      // `later` is only designed: it has no pipeline yet.
+      expect(await effect(prod, ["opscrew/RUNBOOK.md"], [], { deps })).toBe(
+        "Merging this deploys the app. It deploys `staging` too.",
+      );
+      expect(await effect(staging, ["opscrew/RUNBOOK.md"], [], { deps })).toBe(
+        "Merging this deploys the app. It deploys `prod` too.",
+      );
+    });
+
+    it("says that the merge deploys another one when this one waits for a promotion", async () => {
+      const prod = gitlab(
+        { deploySource: { from: "promote", source: "staging" }, runner: "github" },
+        ".gitlab-ci.yml",
+      );
+      const staging = gitlab({ ...main, name: "staging" }, ".gitlab/opscrew-deploy-staging.yml");
+      await workflow(staging, []);
+      const file = "opscrew/environments/staging/plan.yaml";
+      const side = { state: "read", plan: staging } as const;
+      expect(
+        await effect(prod, [PLAN_FILE], [{ file, place: "staging", was: side, is: side }]),
+      ).toBe(
+        "Merging this deploys `staging`, but not `prod`: `opscrew promote --to prod` does, with the build that `staging` runs.",
       );
     });
   });

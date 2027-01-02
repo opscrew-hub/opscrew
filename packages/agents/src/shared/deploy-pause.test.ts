@@ -1,6 +1,7 @@
 import { OpsCrewError } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { DEPLOY_PAUSED_VARIABLE } from "@opscrew/iac-templates";
+import { DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { createTestPhaseDeps, FakeGitHub, testPlan } from "../testing";
 import {
@@ -8,6 +9,7 @@ import {
   type DeployPause,
   deployPauseOf,
   namedPauseHash,
+  pauseAnswers,
   pinnedText,
   readableDeployPause,
   restoreDeployPause,
@@ -169,6 +171,53 @@ describe("the deploy pause", () => {
     expect(await readableDeployPause(reads(refused), testPlan())).toBeUndefined();
     const silent = new OpsCrewError("PROVIDER_ERROR", "no answer");
     await expect(readableDeployPause(reads(silent), testPlan())).rejects.toBe(silent);
+  });
+
+  it("answers paused, not paused or unknown for any environment with one read", async () => {
+    const staging = DeployPlanSchema.parse({
+      ...testPlan(),
+      environment: { name: "staging", deploySource: { from: "main" }, runner: "github" },
+    });
+    const w = await world(`{${STAGING}}`);
+    let reads = 0;
+    const counted = (read: () => Promise<string | undefined>) => ({
+      ...w.github,
+      api: {
+        getRepoVariable: () => {
+          reads += 1;
+          return read();
+        },
+      },
+    });
+    const failures: unknown[] = [];
+    const failed = (error: unknown) => failures.push(error);
+    const known = pauseAnswers(
+      counted(async () => w.variableNow()),
+      failed,
+    );
+    expect(await known(testPlan())).toBe("none");
+    expect(await known(staging)).toMatchObject({ reason: "move" });
+    expect(reads).toBe(1);
+
+    const silent = new OpsCrewError("PROVIDER_ERROR", "no answer");
+    const unknown = pauseAnswers(
+      counted(() => Promise.reject(silent)),
+      failed,
+    );
+    expect([await unknown(testPlan()), await unknown(staging)]).toEqual(["unknown", "unknown"]);
+    expect(reads).toBe(2);
+    expect(failures).toEqual([silent]);
+
+    const refused = new OpsCrewError("CREDENTIALS_INVALID", "no Variables: read");
+    const unread = pauseAnswers(
+      counted(() => Promise.reject(refused)),
+      failed,
+    );
+    expect(await unread(testPlan())).toBe("unknown");
+    expect(failures).toHaveLength(1);
+
+    // A Git host without the variable has no pause.
+    expect(await pauseAnswers(undefined, failed)(testPlan())).toBe("none");
   });
 
   it.each([
