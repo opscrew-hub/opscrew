@@ -1050,16 +1050,11 @@ describe("rotateSshKey: the deploy key off GitHub", () => {
     const details = w.handler.requests[0]?.details;
     expect(details).toContain(`GitLab's secret ${SECRET} (in the environment production)`);
     expect(details).not.toContain("GitHub");
-
-    const failed = await gitlab();
-    failed.host.reads = ["skipped"];
-    const error = await failure(failed.run());
-    expect(error.message).toContain("without running all of its jobs");
-    await oldKeyWorks(failed);
   });
 
   /** The hosts whose good runs skip a job, so that the deploy job's own result counts (#775). */
   const BY_JOB = [
+    ["GitLab", "gitlab", ".gitlab-ci.yml"],
     ["Forgejo", "forgejo", ".forgejo/workflows/opscrew-deploy.yml"],
     ["Gitea", "gitea", ".gitea/workflows/opscrew-deploy.yml"],
     ["Bitbucket", "bitbucket", "bitbucket-pipelines.yml"],
@@ -1076,13 +1071,16 @@ describe("rotateSshKey: the deploy key off GitHub", () => {
             registry: "docker-hub",
             registryHost: "docker.io/acme",
           }
-        : { provider: `${id}-actions`, registry: `${id}-registry` }),
+        : {
+            provider: id === "gitlab" ? "gitlab-ci" : `${id}-actions`,
+            registry: `${id}-registry`,
+          }),
     });
 
   it.each(BY_JOB)("takes the deploy job's own result on %s (#775)", async (...row) => {
     const [name, , workflowPath] = row;
     const w = await byJob(row);
-    const [deploy] = w.host.jobs.filter((job) => job.name.startsWith("Deploy"));
+    const [deploy] = w.host.jobs.filter((job) => /^deploy/i.test(job.name));
     for (const [jobs, said] of [
       [[{ name: deploy?.name ?? "", status: "skipped" }], "without running its job"],
       [[{ name: "Build the image", status: "success" }], "without running its job"],
@@ -1108,9 +1106,9 @@ describe("rotateSshKey: the deploy key off GitHub", () => {
   });
 
   it.each([
-    [BY_JOB[0], "15.0.4+gitea-1.22.0", "16.0.0"],
-    [BY_JOB[1], "1.25.5", "1.26.0"],
-    [BY_JOB[1], "development", "1.26.0"],
+    [BY_JOB[1], "15.0.4+gitea-1.22.0", "16.0.0"],
+    [BY_JOB[2], "1.25.5", "1.26.0"],
+    [BY_JOB[2], "development", "1.26.0"],
   ] as const)("stops before any change on %s %s (#775)", async (row, version, since) => {
     const w = await byJob(row);
     w.host.version = version;

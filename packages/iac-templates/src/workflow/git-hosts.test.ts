@@ -289,11 +289,16 @@ describe("PIPELINES", () => {
 
   it("names the job of the written pipeline that deploys, where its own result counts (#775)", () => {
     const hosts = CICD_PROVIDERS.filter((p) => PIPELINES[p].deployJob !== undefined);
-    expect(hosts).toEqual(["forgejo-actions", "gitea-actions", "bitbucket-pipelines"]);
+    expect(hosts).toEqual(["gitlab-ci", "forgejo-actions", "gitea-actions", "bitbucket-pipelines"]);
     for (const provider of hosts) {
       const plan = planOn(provider);
       const [pipeline] = renderWorkflowFiles(plan, context());
-      expect(pipeline?.content).toContain(`name: ${PIPELINES[provider].deployJob?.name(plan)}\n`);
+      const job = PIPELINES[provider].deployJob?.name(plan);
+      // GitLab's jobs are keys of the file.
+      const lines = (pipeline?.content ?? "")
+        .split("\n")
+        .map((line) => line.replace(/^ +(- )?/, ""));
+      expect(lines.includes(`name: ${job}`) || lines.includes(`${job}:`), provider).toBe(true);
     }
   });
 

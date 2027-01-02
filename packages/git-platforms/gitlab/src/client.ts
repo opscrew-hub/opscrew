@@ -4,6 +4,7 @@ import type {
   GitPlatformClient,
   GitPlatformEnvironmentCapability,
   GitPlatformEnvironmentProbeOptions,
+  GitPlatformPipelineJob,
   GitPlatformPipelineRun,
   GitPlatformRemote,
   GitPlatformRepoInfo,
@@ -64,7 +65,7 @@ const CreatedRunnerSchema = z.looseObject({
 const MAX_REDIRECTS = 5;
 
 /** GitLab's largest page. */
-const RUNNER_PAGE = 100;
+const PAGE = 100;
 
 /** GitLab's official masking rules (docs.gitlab.com/ee/ci/variables/#mask-a-cicd-variable). */
 export function isGitLabMaskable(value: string): boolean {
@@ -72,6 +73,8 @@ export function isGitLabMaskable(value: string): boolean {
   if (/[\r\n\s]/.test(value)) return false;
   return /^[A-Za-z0-9+/=:@.~_-]+$/.test(value);
 }
+
+const JobSchema = z.object({ name: z.string(), status: z.string() });
 
 function mapPipelineStatus(status: string): GitPlatformPipelineRun["status"] {
   switch (status) {
@@ -703,12 +706,6 @@ export class GitLabClient implements GitPlatformClient {
     return this.#parse(z.array(PipelineSchema), json, what).map(toPipelineRun);
   }
 
-  /**
-   * One pipeline. GitLab calls a pipeline a success also when jobs of it were skipped, or canceled
-   * where they may fail, so a succeeded one is `skipped` unless its jobs show that each of them ran
-   * (https://docs.gitlab.com/api/jobs/#list-all-jobs-by-pipeline). One the user starts by hand
-   * (`manual`) doesn't count: none of OpsCrew's deploy is.
-   */
   async getPipelineRun(remote: GitPlatformRemote, runId: number): Promise<GitPlatformPipelineRun> {
     const what = `read pipeline #${runId}`;
     const { json } = await this.#request(
@@ -717,20 +714,36 @@ export class GitLabClient implements GitPlatformClient {
       what,
       { host: remote.host },
     );
-    const run = toPipelineRun(this.#parse(PipelineSchema, json, what));
-    if (run.status !== "success") return run;
-    const ran = `read the jobs of pipeline #${runId}`;
-    const answer = await this.#request(
-      "GET",
-      `/projects/${this.#project(remote)}/pipelines/${runId}/jobs?per_page=100`,
-      ran,
-      { host: remote.host },
-    );
-    const jobs = this.#parse(z.array(z.object({ status: z.string() })), answer.json, ran);
-    const all =
-      jobs.some(({ status }) => status === "success") &&
-      !jobs.some(({ status }) => status === "skipped" || status === "canceled");
-    return all ? run : { ...run, status: "skipped" };
+    return toPipelineRun(this.#parse(PipelineSchema, json, what));
+  }
+
+  /**
+   * The jobs of a pipeline, the last try of each. GitLab calls a pipeline a success also when jobs of
+   * it were skipped, wait for someone to start them, or may fail
+   * (https://docs.gitlab.com/api/jobs/#list-all-jobs-by-pipeline).
+   */
+  async listPipelineJobs(
+    remote: GitPlatformRemote,
+    runId: number,
+  ): Promise<GitPlatformPipelineJob[]> {
+    const what = `read the jobs of pipeline #${runId}`;
+    const jobs: z.infer<typeof JobSchema>[] = [];
+    for (let page = 1; ; page += 1) {
+      const { json } = await this.#request(
+        "GET",
+        `/projects/${this.#project(remote)}/pipelines/${runId}/jobs?per_page=${PAGE}&page=${page}`,
+        what,
+        { host: remote.host },
+      );
+      const found = this.#parse(z.array(JobSchema), json, what);
+      jobs.push(...found);
+      if (found.length < PAGE) break;
+    }
+    return jobs.map(({ name, status }) => ({
+      name,
+      // Nobody started it, and the pipeline doesn't wait for it.
+      status: status === "manual" ? "skipped" : mapPipelineStatus(status),
+    }));
   }
 
   async retryPipelineRun(remote: GitPlatformRemote, runId: number): Promise<void> {
@@ -748,13 +761,13 @@ export class GitLabClient implements GitPlatformClient {
     for (let page = 1; ; page += 1) {
       const { json } = await this.#request(
         "GET",
-        `/projects/${this.#project(remote)}/runners?type=project_type&per_page=${RUNNER_PAGE}&page=${page}`,
+        `/projects/${this.#project(remote)}/runners?type=project_type&per_page=${PAGE}&page=${page}`,
         what,
         { host: remote.host },
       );
       const found = this.#parse(z.array(RunnerSchema), json, what);
       runners.push(...found);
-      if (found.length < RUNNER_PAGE) break;
+      if (found.length < PAGE) break;
     }
     return runners.map((runner) => ({
       id: runner.id,

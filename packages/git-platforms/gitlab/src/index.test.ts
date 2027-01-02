@@ -677,28 +677,38 @@ describe("GitLabClient REST API v4", () => {
     });
   });
 
-  it.each([
-    ["success", ["success", "success"], "success"],
-    // One the user starts by hand, and one of theirs that may fail.
-    ["success", ["success", "manual", "failed"], "success"],
-    ["success", ["success", "skipped"], "skipped"],
-    ["success", ["success", "canceled"], "skipped"],
-    ["success", [], "skipped"],
-    ["failed", undefined, "failed"],
-  ] as const)("reads a %s pipeline with the jobs %j as %s (#775)", async (status, jobs, read) => {
+  it("lists every page of a pipeline's jobs, each with its own result (#775)", async () => {
     const run = "GET /projects/acme%2Fsub%2Fshop/pipelines/7";
-    const { fetch, calls } = fakeFetch(
+    const list = `${run}/jobs?per_page=100`;
+    const { fetch } = fakeFetch(
       {
-        [run]: { body: { id: 7, status, web_url: "https://gitlab.com/p/7" } },
-        ...(jobs === undefined
-          ? {}
-          : { [`${run}/jobs?per_page=100`]: { body: jobs.map((one) => ({ status: one })) } }),
+        [run]: { body: { id: 7, status: "success", web_url: "https://gitlab.com/p/7" } },
+        [`${list}&page=1`]: {
+          body: Array.from({ length: 100 }, (_, i) => ({ name: `test ${i}`, status: "success" })),
+        },
+        [`${list}&page=2`]: {
+          body: [
+            { name: "build", status: "success" },
+            { name: "deploy", status: "manual" },
+            { name: "deploy-web", status: "skipped" },
+            { name: "deploy-api", status: "failed" },
+            { name: "verify", status: "canceled" },
+          ],
+        },
       },
       { base: "https://gitlab.com/api/v4" },
     );
     const client = new GitLabClient({ token, fetch });
-    expect((await client.getPipelineRun(remote, 7)).status).toBe(read);
-    expect(calls).toHaveLength(jobs === undefined ? 1 : 2);
+    expect((await client.getPipelineRun(remote, 7)).status).toBe("success");
+    const jobs = await client.listPipelineJobs(remote, 7);
+    expect(jobs).toHaveLength(105);
+    expect(jobs.slice(100)).toEqual([
+      { name: "build", status: "success" },
+      { name: "deploy", status: "skipped" },
+      { name: "deploy-web", status: "skipped" },
+      { name: "deploy-api", status: "failed" },
+      { name: "verify", status: "cancelled" },
+    ]);
   });
 
   it("lists every page of the project's own runners, and says which one is busy", async () => {

@@ -18,7 +18,7 @@ import {
 import { deployJobName } from "./deploy-job";
 import { normalizeHost, renderForgejoOrGiteaWorkflow } from "./forgejo-gitea";
 import { type GitHostFacts, PIPELINE_FACTS } from "./git-host-facts";
-import { gitlabEnvironmentName, renderGitLabPipeline } from "./gitlab";
+import { gitlabEnvironmentName, gitlabJobId, renderGitLabPipeline } from "./gitlab";
 
 /** GitHub's own renderers, which a host whose workflow is GitHub's adapted needs too. */
 export interface GitHubRenderers {
@@ -109,6 +109,7 @@ export const PIPELINES: Readonly<Record<CicdProvider, GitHostPipeline>> = {
   },
   "gitlab-ci": {
     ...PIPELINE_FACTS["gitlab-ci"],
+    deployJob: { name: (plan) => gitlabJobId(plan, "deploy") },
     render: (plan, ctx) => [renderGitLabPipeline(plan, ctx)],
     image: (plan, repository) => {
       // A self-managed instance's registry, as the platform's `containerImage` names it.

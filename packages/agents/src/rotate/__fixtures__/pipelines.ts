@@ -29,11 +29,18 @@ export class FakePipelines {
     /** Every change, in order. */
     readonly calls: string[] = [],
   ) {
-    // A run of these two that skipped a job is no success.
-    if (id === "azure-devops" || id === "gitlab") {
+    if (id === "azure-devops") {
+      // A run that skipped a job is no success there.
       Object.assign(this, { listPipelineJobs: undefined, hostVersion: undefined });
+      return;
     }
-    if (id === "azure-devops") return;
+    if (id === "gitlab") {
+      this.jobs = [
+        { name: "deploy", status: "success" },
+        { name: "rollback", status: "skipped" },
+      ];
+      Object.assign(this, { hostVersion: undefined });
+    }
     if (id === "bitbucket") {
       this.jobs = [{ name: "Deploy (opscrew-production)", status: "success" }];
       Object.assign(this, { hostVersion: undefined });
