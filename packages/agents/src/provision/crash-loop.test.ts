@@ -656,7 +656,7 @@ describe("multi-server crash-loop controller provisioning (Feature 115, T11503)"
     expect(handler.requests).toEqual([]);
   });
 
-  it("installs copy-control v8 on web and worker copies and multi-server crash-loop v9 on app, and skips single-server applyCloudCrashLoop", async () => {
+  it("installs copy-control v8 on web and worker copies and multi-server crash-loop on app, and skips single-server applyCloudCrashLoop", async () => {
     const plan = multiServerCrashLoopPlan();
     const project = await createProject(plan);
     const wfFile = join(project.root, plan.cicd.workflowPath);

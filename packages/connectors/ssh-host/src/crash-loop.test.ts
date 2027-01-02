@@ -1302,7 +1302,7 @@ describe.runIf(SH_AVAILABLE)("the mark every crash-loop run leaves (T10015)", ()
     expect(remove.check).toContain("crash-loop.known_hosts");
   });
 
-  it("allows scaling down from multi-server (v9) to single-server (v8) and removes stale crash-loop.known_hosts (B1)", async () => {
+  it("allows scaling down from multi-server to single-server and removes stale crash-loop.known_hosts (B1)", async () => {
     const v9Facts: CrashLoopFacts = {
       ...installedFacts(),
       version: CRASH_LOOP_MULTI_SCRIPT_VERSION,
@@ -1324,7 +1324,7 @@ describe.runIf(SH_AVAILABLE)("the mark every crash-loop run leaves (T10015)", ()
     expect(scripts.check).toContain(`MAX_VERSION='${CRASH_LOOP_MULTI_SCRIPT_VERSION}'`);
     expect(scripts.apply).toContain(`MAX_VERSION='${CRASH_LOOP_MULTI_SCRIPT_VERSION}'`);
 
-    // Execute check, apply, verify against a simulated v9 install with a stale known_hosts file.
+    // Execute check, apply, verify against a simulated multi-server install with a stale known_hosts file.
     const root = await tempDir("opscrew-crash-loop-v9-to-v8-");
     const binDir = join(root, "bin");
     const libDir = join(root, "usr/local/lib/opscrew");

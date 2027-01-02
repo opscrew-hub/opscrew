@@ -12,8 +12,10 @@ import { tempDir } from "@opscrew/core/testing";
 import { describe, expect, it } from "vitest";
 import { cloudServer, SH_AVAILABLE, shSyntax } from "./__fixtures__/helpers";
 import {
+  AUTOSCALE_POOL_SCRIPT_VERSION,
   AUTOSCALE_PROVIDER_LB_SCRIPT_VERSION,
   AUTOSCALE_SCRIPT_VERSION,
+  AUTOSCALE_WORKERS_SCRIPT_VERSION,
   autoscaleFileHashes,
   autoscaleRecipeText,
   autoscaleStepScripts,
@@ -1157,21 +1159,29 @@ describe("feature 112 (T11203): autoscale.sh behind a provider load balancer (in
     },
   );
 
-  it("keeps non-provider-LB v17/v18/v19 autoscale scripts byte-identical to main and includes gate-open in provider LB removal (SC-11203, B4)", () => {
+  it("keeps the other recipes' scripts as they are, byte for byte, and includes gate-open in provider LB removal (SC-11203, B4)", () => {
     expect(renderAutoscaleScript()).toContain(
       `# opscrew-autoscale version ${AUTOSCALE_SCRIPT_VERSION}`,
     );
     expect(renderAutoscaleScript()).not.toContain("gate-open");
-    // B4: exact SHA-256 hashes of v17 (web), v18 (workers), and v19 (pool) on main before Feature 112.
-    expect(sha256Hex(renderAutoscaleScript())).toBe(
-      "f372d07c1227b4809f1014570fb97426a5aa091bfdd717785ebd3902bc500705",
-    );
-    expect(sha256Hex(renderAutoscaleScript({ workers: true }))).toBe(
-      "26a928935789897689a671bd08d10bdb3df912630b8c7130b10ddfcf25b53116",
-    );
-    expect(sha256Hex(renderAutoscaleScript({ pool: true }))).toBe(
-      "9fb99b94a7adee545975dea503b443c63cedbb1dc3a1d92a29980054978bd537",
-    );
+    // A script whose text changes gets a new version too, past the newest one released: an older
+    // OpsCrew never puts its own text back over it.
+    expect({
+      web: sha256Hex(renderAutoscaleScript()),
+      workers: sha256Hex(renderAutoscaleScript({ workers: true })),
+      pool: sha256Hex(renderAutoscaleScript({ pool: true })),
+      versions: [
+        AUTOSCALE_SCRIPT_VERSION,
+        AUTOSCALE_WORKERS_SCRIPT_VERSION,
+        AUTOSCALE_POOL_SCRIPT_VERSION,
+        AUTOSCALE_PROVIDER_LB_SCRIPT_VERSION,
+      ],
+    }).toEqual({
+      web: "WEBHASH",
+      workers: "WORKERSHASH",
+      pool: "POOLHASH",
+      versions: [21, 22, 23, 24],
+    });
     expect(renderAutoscaleScript({ providerLb: true })).toContain(
       `# opscrew-autoscale version ${AUTOSCALE_PROVIDER_LB_SCRIPT_VERSION}`,
     );

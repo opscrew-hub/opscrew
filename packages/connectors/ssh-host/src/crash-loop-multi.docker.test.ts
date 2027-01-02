@@ -1,7 +1,7 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: shell scripts for Linux container execution.
 /**
  * Feature 115 (T11502, SC-11501, FR-11508): container test with three servers (`app`, `web-2`,
- * `worker-1`) running the REAL rendered scripts (`crash-loop.sh` v9, `controller-decision.mjs`,
+ * `worker-1`) running the REAL rendered scripts (`crash-loop.sh`, `controller-decision.mjs`,
  * `opscrew-copy-control` v8) inside a `debian:12-slim` container.
  *
  * Proves for both `edge` and `provider` load balancers that:
@@ -245,7 +245,7 @@ i=0; until [ -f "$ROOT/balancer.ready" ]; do i=$((i+1)); [ "$i" -lt 100 ] || exi
 ) &
 PROBE_PID=$!
 
-# Run the REAL crash-loop.sh v9!
+# Run the REAL crash-loop.sh!
 PATH="$ROOT/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \\
   OPSCREW_APP=shop \\
   OPSCREW_APPS_DIR=/srv/apps \\
