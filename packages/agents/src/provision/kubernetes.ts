@@ -95,7 +95,10 @@ export async function buildK8sSecrets(
   } = {},
 ): Promise<BuiltK8sSecrets> {
   const target = kubernetesTarget(plan);
-  const appEnv = await buildAppEnvironment(deps, plan, services, plan.dns.domain);
+  const appEnv = await buildAppEnvironment(deps, plan, services, plan.dns.domain, {
+    // Only `opscrew rotate app` asks for these alone, and it looked for an unfinished one itself.
+    ...(options.appOnly === true && { rotating: true }),
+  });
   const planSecrets: K8sPlanSecretInput[] = [];
   const secretValues: Record<string, Record<string, string>> = {};
 

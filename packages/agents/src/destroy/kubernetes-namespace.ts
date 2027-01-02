@@ -1,4 +1,5 @@
 import {
+  K8S_VOLUME_CLAIM,
   type K8sClient,
   OPSCREW_APP_LABEL,
   OPSCREW_ENV_LABEL,
@@ -66,8 +67,9 @@ export function databasesLeft(
 ): string[] {
   if (kept.length === 0) return [];
   const { namespace } = kubernetesTarget(plan);
+  const several = kept.filter(({ kind }) => kind === K8S_VOLUME_CLAIM.kind).length > 1;
   return [
-    `In the namespace "${namespace}": ${keptText(kept)} \`opscrew provision${flag}\` starts ${kept.length > 2 ? "the databases" : "the database"} on ${kept.length > 2 ? "them" : "it"} again. To delete the data for good, run \`opscrew destroy${flag} --delete-data\`.`,
+    `In the namespace "${namespace}": ${keptText(kept)} \`opscrew provision${flag}\` starts ${several ? "the databases" : "the database"} on ${several ? "them" : "it"} again. To delete the data for good, run \`opscrew destroy${flag} --delete-data\`.`,
     ...setAsideText(setAside),
   ];
 }

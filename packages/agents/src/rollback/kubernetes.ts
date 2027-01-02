@@ -55,11 +55,12 @@ export const KUBERNETES_DB_MIGRATION_WARNING =
   "External database migrations are not undone by rolling back Kubernetes workloads: verify backward compatibility with your current schema or restore your external database separately.";
 
 /** {@link KUBERNETES_DB_MIGRATION_WARNING}, or the same of the databases in the namespace. */
-function databaseWarning(plan: DeployPlan): string {
+export function databaseWarning(plan: DeployPlan): string {
   const names = kubernetesDatabases(plan).map(({ name }) => name);
   if (names.length === 0) return KUBERNETES_DB_MIGRATION_WARNING;
   const one = names.length === 1;
-  return `A rollback changes only the app's version. The ${one ? "database" : "databases"} ${listText(names)} in the namespace ${one ? "stays" : "stay"} as ${one ? "it is" : "they are"}, with what the newer version's release command changed there: check that the older version works with it. \`opscrew snapshot list\` shows the copies from before.`;
+  const external = plan.externalServices.length === 0 ? "" : ` ${KUBERNETES_DB_MIGRATION_WARNING}`;
+  return `A rollback changes only the app's version. The ${one ? "database" : "databases"} ${listText(names)} in the namespace ${one ? "stays" : "stay"} as ${one ? "it is" : "they are"}, with what the newer version's release command changed there: check that the older version works with it. \`opscrew snapshot list\` shows the copies from before.${external}`;
 }
 
 /** What the pause of a rollback to `image` names: its digest, and its commit when GHCR says it. */

@@ -231,7 +231,7 @@ describe("destroy with a database in the namespace", () => {
     });
     expect([has("PersistentVolumeClaim"), has("Secret")]).toEqual([false, false]);
     expect(destroyed.map(({ address }) => address)).toContain(`PersistentVolumeClaim/${DB}`);
-    expect(warning).toContain(`the volume "${DB}"`);
+    expect(warning).toMatch(new RegExp(`the volume "${DB}" \\(uid .+\\)`));
     expect(warning).toContain("RECLAIMPOLICY");
     expect(warning).toContain("The plan keeps no copy of the data");
     const asked = handler.requests.find(({ kind }) => kind === "k8s-apply");
@@ -252,6 +252,25 @@ describe("destroy with a database in the namespace", () => {
       const named = `The volume "${DB}" may also hold the data from before a restore that didn't end, as "before_1".`;
       expect(approval()).toContain(named);
       expect(remaining.join("\n").includes(named)).toBe(!deleteData);
+    },
+  );
+
+  it.each([false, true])(
+    "keeps the passwords an unfinished rotation left, and says whose it may be (--delete-data: %s)",
+    async (deleteData) => {
+      const { destroy, cluster } = await withDatabase();
+      const { metadata } = cluster.get("v1", "Secret", DB) ?? {};
+      const labels = { ...metadata?.labels, "opscrew.dev/component": "passwords" };
+      cluster.put({
+        apiVersion: "v1",
+        kind: "Secret",
+        metadata: { name: "shop-passwords", namespace: "shop-prod", labels },
+        data: { "db.TO_POSTGRES_PASSWORD": "", "db.FROM_POSTGRES_PASSWORD": "" },
+      });
+      const { remaining } = await destroy({ deleteData });
+      const kept = cluster.get("v1", "Secret", "shop-passwords") !== undefined;
+      expect(kept).toBe(!deleteData);
+      expect(remaining.join("\n").includes("A rotation of db may be unfinished")).toBe(kept);
     },
   );
 

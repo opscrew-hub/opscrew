@@ -9,6 +9,7 @@ import { fakeSecret } from "@opscrew/core/testing";
 import { type DeployPlan, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { rollback } from "../rollback";
+import { databaseWarning, KUBERNETES_DB_MIGRATION_WARNING } from "../rollback/kubernetes";
 import { rotateKubernetesSecrets } from "../rotate/kubernetes";
 import { writePendingK8sRotation } from "../rotate/kubernetes-pending";
 import { changeGenerated, generatedValuesFile } from "../shared/app-secrets";
@@ -244,6 +245,10 @@ describe.skipIf(!findExecutable("git"))("a second computer and the cluster's Sec
     const plan = withDatabase({ deployed: true });
     const project = await kubernetesProject({ plan });
     const { deps, cluster, services, handler } = project;
+    expect(databaseWarning(plan)).not.toContain(KUBERNETES_DB_MIGRATION_WARNING);
+    const external = { ...plan, externalServices: [{}] } as unknown as DeployPlan;
+    expect(databaseWarning(external)).toContain("The database db in the namespace stays");
+    expect(databaseWarning(external)).toContain(KUBERNETES_DB_MIGRATION_WARNING);
     await provisionKubernetes(deps, plan, {
       services: { kubernetes: { ...services.kubernetes, image: TEST_K8S_IMAGE } },
     });
