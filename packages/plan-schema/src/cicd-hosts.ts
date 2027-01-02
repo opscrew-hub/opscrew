@@ -32,7 +32,7 @@ export const CICD_REGISTRIES = [
 export type CicdRegistry = (typeof CICD_REGISTRIES)[number];
 
 /** What works only with a GitHub workflow and its identity. */
-export type GitHubOnlyFeature = "deployTags" | "sign" | "previews";
+export type GitHubOnlyFeature = "deployTags" | "sign" | "previews" | "dataEncryption";
 
 /**
  * The login a pipeline needs for the registry it pushes the image to, stored beside the deploy
@@ -133,7 +133,7 @@ export const CICD_HOSTS: Readonly<Record<CicdProvider, CicdHost>> = {
     kubernetes: true,
     // https://docs.gitlab.com/ci/runners/hosted_runners/ (3 hours, whatever the job says)
     jobMinutes: 180,
-    refuses: [],
+    refuses: ["dataEncryption"],
   },
   "forgejo-actions": {
     platformId: "forgejo",
@@ -151,7 +151,7 @@ export const CICD_HOSTS: Readonly<Record<CicdProvider, CicdHost>> = {
     kubernetes: false,
     // 3 hours unless their administrator set another limit
     jobMinutes: 180,
-    refuses: ["deployTags", "sign", "previews"],
+    refuses: ["deployTags", "sign", "previews", "dataEncryption"],
   },
   "gitea-actions": {
     platformId: "gitea",
@@ -169,7 +169,7 @@ export const CICD_HOSTS: Readonly<Record<CicdProvider, CicdHost>> = {
     kubernetes: false,
     // 3 hours unless their administrator set another limit
     jobMinutes: 180,
-    refuses: ["deployTags", "sign", "previews"],
+    refuses: ["deployTags", "sign", "previews", "dataEncryption"],
   },
   "azure-pipelines": {
     platformId: "azure-devops",
@@ -189,7 +189,7 @@ export const CICD_HOSTS: Readonly<Record<CicdProvider, CicdHost>> = {
     // https://learn.microsoft.com/azure/devops/pipelines/process/phases (a private
     // project's free jobs end after 60 minutes)
     jobMinutes: 360,
-    refuses: [],
+    refuses: ["dataEncryption"],
   },
   "bitbucket-pipelines": {
     platformId: "bitbucket",
@@ -208,7 +208,7 @@ export const CICD_HOSTS: Readonly<Record<CicdProvider, CicdHost>> = {
     kubernetes: false,
     // https://support.atlassian.com/bitbucket-cloud/docs/step-options/ (`max-time`)
     jobMinutes: 720,
-    refuses: [],
+    refuses: ["dataEncryption"],
   },
 };
 

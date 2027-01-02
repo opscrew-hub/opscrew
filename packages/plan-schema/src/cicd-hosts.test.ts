@@ -37,10 +37,10 @@ const PATHS: Record<CicdProvider, readonly [string, string]> = {
 /** What each host's row says, but its names and paths. */
 const FACTS = {
   "github-actions": ["ghcr", "own", undefined, true, undefined, false, true, 0],
-  "gitlab-ci": ["gitlab-registry", "own", undefined, true, undefined, true, false, 0],
-  "forgejo-actions": ["forgejo-registry", "own", undefined, true, "optional-token", false, true, 3],
-  "gitea-actions": ["gitea-registry", "own", undefined, true, "optional-token", false, true, 3],
-  "azure-pipelines": ["acr", "external", "pool", false, "user-and-token", true, false, 0],
+  "gitlab-ci": ["gitlab-registry", "own", undefined, true, undefined, true, false, 1],
+  "forgejo-actions": ["forgejo-registry", "own", undefined, true, "optional-token", false, true, 4],
+  "gitea-actions": ["gitea-registry", "own", undefined, true, "optional-token", false, true, 4],
+  "azure-pipelines": ["acr", "external", "pool", false, "user-and-token", true, false, 1],
   "bitbucket-pipelines": [
     "bitbucket-packages",
     "own-or-external",
@@ -49,7 +49,7 @@ const FACTS = {
     undefined,
     true,
     false,
-    0,
+    1,
   ],
 } satisfies Record<CicdProvider, unknown>;
 

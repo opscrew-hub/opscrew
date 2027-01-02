@@ -5,6 +5,7 @@ import { CLOUD_PROVIDER_DECLARATIONS } from "@opscrew/contracts";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { previewPlanOf } from "./__fixtures__/preview-plan";
+import { CICD_HOSTS, CICD_PROVIDERS, onGitHub } from "./cicd-hosts";
 import { checkDataEncryption, DATA_KEY_ENV_VAR, UNLOCK_SSH_KEY_ENV_VAR } from "./data-encryption";
 import {
   DataEncryptionSchema,
@@ -153,6 +154,21 @@ describe("DeployPlanSchema dataEncryption rules (081, FR-8101–FR-8104)", () =>
       sizeGb: 20,
       unencryptedSwap: "accepted",
     });
+  });
+
+  it.each(CICD_PROVIDERS)("takes it with %s only where the host's facts do (#775)", async (provider) => {
+    const plan = await loadPlanFixture("plan.yaml");
+    const encrypted = {
+      ...plan,
+      cicd: { ...plan.cicd, provider },
+      dataEncryption: { backing: "file", sizeGb: 20 },
+    };
+    const said = planIssues(encrypted).filter((issue) => issue.startsWith("dataEncryption: "));
+    if (onGitHub({ provider })) expect(said).toEqual([]);
+    else {
+      const { platform } = CICD_HOSTS[provider];
+      expectIssue(said, "dataEncryption", `is on ${platform}`, "remove dataEncryption");
+    }
   });
 
   describe("refused targets", () => {
