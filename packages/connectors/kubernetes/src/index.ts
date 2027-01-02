@@ -30,6 +30,7 @@ export {
   OPSCREW_DATABASE_LABEL,
   waitForStatefulSet,
 } from "./database";
+export { databaseImage, type ObservedDatabase } from "./database-status";
 export {
   ARGOCD_FIELD_MANAGERS,
   assertNoGitOps,
@@ -125,6 +126,8 @@ export {
   probeMetricsServer,
   readWorkloadContainers,
   referencedSecretNames,
+  type SeenSecrets,
+  secretVersion,
   stripContainerImages,
 } from "./plan";
 export {

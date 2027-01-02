@@ -3,11 +3,14 @@
  * go, what the approval says, and what stays when the plan drops it. How it runs in a real cluster
  * is `kubernetes-databases.docker.test.ts`.
  */
-import { readdir, readFile } from "node:fs/promises";
+import { readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { databaseImage, type K8sResource } from "@opscrew/connector-kubernetes";
 import { fakeSecret } from "@opscrew/core/testing";
+import { serviceImageRef } from "@opscrew/iac-templates";
 import { type DeployPlan, DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
+import { kubernetesDrift } from "../drift/kubernetes";
 import {
   createTestPhaseDeps,
   FakeK8sCluster,
@@ -178,6 +181,101 @@ describe("provision with a database in the namespace", () => {
 
     await provision(withDatabase({ sizeGb: 10 }));
     expect(valuesOf(cluster, "shop-db-db")).toEqual(passwords);
+  });
+});
+
+describe("the image of a database in the namespace", () => {
+  /** What 0.2.17 pinned: PostgreSQL 17.11. */
+  const EARLIER =
+    "postgres:17-alpine@sha256:eee6c6e1b0894fa4fe0075eb054af9fd1cf39a35321c2d4110626cfe506411fb";
+  const unknown = (tag: string) => `postgres:${tag}@sha256:${"ab".repeat(32)}`;
+  const plan = withDatabase({ sizeGb: 10 });
+  const OURS = serviceImageRef(plan.services[0] as DeployPlan["services"][number]);
+
+  /** A cluster whose database runs `image`, and the same image in the repository or another one. */
+  async function running(image: string, committed = image) {
+    const own = await setup();
+    await own.provision(plan);
+    const set = own.cluster.get("apps/v1", "StatefulSet", "shop-db-db") as K8sResource;
+    const text = JSON.stringify(set);
+    own.cluster.put(JSON.parse(text.replaceAll(OURS, image)));
+    const file = join(own.deps.paths.root, "opscrew/k8s/db-db-statefulset.yaml");
+    await writeFile(file, (await readFile(file, "utf8")).replaceAll(OURS, committed));
+    const now = () =>
+      databaseImage(own.cluster.get("apps/v1", "StatefulSet", "shop-db-db") as K8sResource);
+    return { ...own, now, file: () => readFile(file, "utf8") };
+  }
+
+  it("moves from an earlier release's, and the approval says from what to what and that it restarts", async () => {
+    const { now, file, provision } = await running(EARLIER);
+    const { details } = await provision(plan);
+    expect(now()).toBe(OURS);
+    expect(await file()).toContain(OURS);
+    expect(details).toContain("A service gets a new image and restarts once");
+    expect(details).toMatch(/PostgreSQL db: 17\.11 to 17\.\d+/);
+    expect(details).not.toContain("This restarts the database");
+  });
+
+  it("stays when the cluster runs a newer one, in every job beside it too", async () => {
+    const newer = unknown("17.99-alpine");
+    const { now, file, provision } = await running(newer, OURS);
+    const { details } = await provision(plan);
+    expect(now()).toBe(newer);
+    expect(await file()).toContain(newer);
+    expect(details).not.toContain("new image");
+  });
+
+  it("goes back from one it never became ready with, but not to another major version", async () => {
+    for (const [broken, after] of [
+      [unknown("17.99-alpine"), OURS],
+      [unknown(OURS.split(/[:@]/)[1] ?? ""), OURS],
+      [unknown("16.4-alpine"), unknown("16.4-alpine")],
+    ] as const) {
+      const { cluster, now, provision } = await running(broken, OURS);
+      const set = cluster.get("apps/v1", "StatefulSet", "shop-db-db") as K8sResource;
+      cluster.put({ ...set, status: { ...(set.status as object), updateRevision: "broken" } });
+      await provision(plan);
+      expect(now()).toBe(after);
+    }
+  });
+
+  it("is the newer one somebody wrote into the repository", async () => {
+    const newer = unknown("17.99-alpine");
+    const { now, provision } = await running(OURS, newer);
+    expect((await provision(plan)).details).toMatch(/PostgreSQL db: 17\.\d+ to 17\.99/);
+    expect(now()).toBe(newer);
+  });
+
+  it("never gets another major version, whoever wrote it", async () => {
+    const older = await running(unknown("16.4-alpine"));
+    await older.provision(plan);
+    expect(older.now()).toBe(unknown("16.4-alpine"));
+
+    const { now, deps, provision } = await running(OURS, unknown("18.1-alpine"));
+    await provision(plan);
+    expect(now()).toBe(OURS);
+    expect(deps.reporter.text()).toContain("never changes a database's major version by itself");
+  });
+
+  it("stays when OpsCrew doesn't know the build, and says how to take its own", async () => {
+    const { now, provision } = await running(unknown("17-alpine"));
+    const { details } = await provision(plan);
+    expect(now()).toBe(unknown("17-alpine"));
+    expect(details).toContain("Kept the image of PostgreSQL db in your cluster");
+    expect(details).toContain("kubectl set image statefulset/shop-db-db");
+  });
+
+  it("is a difference in drift, with both versions", async () => {
+    const { deps, cluster } = await running(EARLIER);
+    const report = await kubernetesDrift(deps, plan, {
+      services: {
+        kubernetes: { client: cluster.createClient(deps.redactor), image: TEST_K8S_IMAGE },
+      },
+    });
+    expect(report.clean).toBe(false);
+    expect(report.notes?.join("\n")).toMatch(
+      /PostgreSQL db runs 17\.11; this release of OpsCrew has 17\.\d+/,
+    );
   });
 });
 

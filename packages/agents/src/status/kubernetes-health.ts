@@ -16,6 +16,10 @@ export interface KubernetesHealth {
   awaitingFirstDeploy: boolean;
 }
 
+/** What a hold means for the app, and how it ends. */
+export const HELD_TEXT =
+  "A restore is replacing the app's data: its pods are stopped, and nothing deploys until it has ended. If it was cut off, `opscrew restore --undo` ends it.";
+
 /** True when a workload still names the image an app has before its first deploy. */
 export function awaitsFirstImage(snapshot: Pick<NamespaceStatusSnapshot, "deployments">): boolean {
   return snapshot.deployments.some(({ containerImages }) =>
@@ -24,21 +28,37 @@ export function awaitsFirstImage(snapshot: Pick<NamespaceStatusSnapshot, "deploy
 }
 
 /**
- * Judges an app in a cluster by what runs there: every Deployment has its pods ready, and the last
- * finished run of each scheduled job succeeded.
+ * Judges an app in a cluster by what runs there: every Deployment has its pods ready, the last
+ * finished run of each scheduled job succeeded, and each of its databases is ready.
  */
 export function kubernetesHealth(
-  snapshot: Pick<NamespaceStatusSnapshot, "namespace" | "deployments" | "pods" | "cronJobs">,
+  snapshot: Pick<
+    NamespaceStatusSnapshot,
+    "namespace" | "deployments" | "pods" | "cronJobs" | "databases" | "held"
+  >,
 ): KubernetesHealth {
+  const databases = (snapshot.databases ?? []).filter(({ state }) => state !== "kept");
+  const facts = databases
+    .filter(({ state }) => state === "ready")
+    .map(({ database }) => `The database ${database} is ready`);
+  const problems = databases
+    .filter(({ problem }) => problem !== undefined)
+    .map(({ database, problem }) => `The database ${database} needs a look: ${problem?.text}.`);
+  if (snapshot.held === true) {
+    // It stopped the pods itself, so they say nothing about the app.
+    problems.push(HELD_TEXT);
+    return { facts, problems, awaitingFirstDeploy: false };
+  }
   if (awaitsFirstImage(snapshot)) {
     return {
-      facts: ["The app waits for its first deploy: no image has been released to the cluster yet."],
-      problems: [],
+      facts: [
+        "The app waits for its first deploy: no image has been released to the cluster yet.",
+        ...facts,
+      ],
+      problems,
       awaitingFirstDeploy: true,
     };
   }
-  const facts: string[] = [];
-  const problems: string[] = [];
   if (snapshot.deployments.length === 0) {
     problems.push(`The namespace "${snapshot.namespace}" has no Deployment of this app.`);
   }

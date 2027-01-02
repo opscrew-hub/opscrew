@@ -15,6 +15,7 @@ import {
 import {
   checkServiceVersion,
   dataDirs,
+  networkPasswords,
   renderContext,
   secretVariables,
   serviceImageRef,
@@ -33,8 +34,10 @@ import {
   K8S_LABELS,
   type K8sComponent,
   type K8sObject,
+  k8sManifestDir,
   kubernetesTarget,
   podSecurityContext,
+  sanitizeK8sName,
   selectorLabels,
 } from "./workloads";
 
@@ -59,6 +62,12 @@ interface KubernetesDatabase {
   stopGraceSeconds: number;
   /** The only processor its image is built for, when it isn't built for both. */
   onlyOn?: (service: PlanService) => "amd64" | undefined;
+  /**
+   * What the Job of `opscrew rotate` runs (sh in this image): the passwords of `variables` changed in
+   * the database at `host`, from `FROM_<variable>` to `TO_<variable>` of its environment. All of them
+   * or none, and nothing when the new ones already work.
+   */
+  passwords: (host: string, variables: readonly string[]) => string;
   /** Prints, with the login of {@link DATABASES} set, how many KiB the app's data at `host` takes. */
   size: (host: string) => string;
   /** How a restore swaps its data. */
@@ -141,6 +150,7 @@ export const KUBERNETES_DATABASES: Readonly<Record<KubernetesDatabaseKind, Kuber
     // A stop writes what is in memory to the disk first.
     stopGraceSeconds: 120,
     onlyOn: (service) => (postgresImageVariant(service) === "postgis" ? "amd64" : undefined),
+    passwords: networkPasswords,
     size: (host) => psqlEach(host, ["SELECT pg_database_size('app') / 1024"], " -At"),
     restore: POSTGRES_SWAP,
   },
@@ -154,6 +164,7 @@ const APP_COMPONENTS: readonly K8sComponent[] = [
   "release",
   "snapshot",
   "restore",
+  "passwords",
 ];
 
 const SETUP_FOLDER = "/opscrew";
@@ -240,8 +251,19 @@ function setupScript(ready: readonly string[], steps: readonly ServiceInitStep[]
   ].join("\n");
 }
 
+/** The image each database runs, by its name; a database it lacks gets the one OpsCrew pins. */
+export type KubernetesDatabaseImages = Readonly<Record<string, string>>;
+
+/** The image of a database in the namespace, and of every job beside it. */
+export const databaseImageOf = (service: PlanService, images: KubernetesDatabaseImages): string =>
+  images[service.name] ?? serviceImageRef(service);
+
 /** The objects of one database, in no particular order. */
-function renderDatabase(plan: DeployPlan, service: PlanService): K8sObject[] {
+function renderDatabase(
+  plan: DeployPlan,
+  service: PlanService,
+  images: KubernetesDatabaseImages,
+): K8sObject[] {
   const target = kubernetesTarget(plan);
   const volume = target.databaseVolumes?.[service.name];
   const [data, ...more] = dataDirs(serviceSpec(service.kind));
@@ -261,7 +283,7 @@ function renderDatabase(plan: DeployPlan, service: PlanService): K8sObject[] {
   const [, mountPath] = data;
   const nodeArch = facts.onlyOn?.(service);
   const shared = {
-    image: serviceImageRef(service),
+    image: databaseImageOf(service, images),
     env: databaseEnvironment(plan, service, `${mountPath}/${facts.dataFolder}`),
     envFrom: [{ secretRef: { name } }],
     // The end of its log then says in the Pod's status why it stopped.
@@ -421,12 +443,21 @@ function renderDatabase(plan: DeployPlan, service: PlanService): K8sObject[] {
   return objects;
 }
 
+/** Where the repository keeps an object of a database. */
+export const k8sDatabaseFile = (
+  plan: DeployPlan,
+  service: Pick<PlanService, "name">,
+  kind: K8sObject["kind"],
+): string =>
+  `${k8sManifestDir(plan)}/db-${sanitizeK8sName(service.name)}-${kind.toLowerCase()}.yaml`;
+
 /** The objects of each database the plan runs in the namespace; none without one. */
 export function renderKubernetesDatabases(
   plan: DeployPlan,
+  images: KubernetesDatabaseImages = {},
 ): { service: PlanService; objects: K8sObject[] }[] {
   return kubernetesDatabases(plan).map((service) => ({
     service,
-    objects: renderDatabase(plan, service),
+    objects: renderDatabase(plan, service, images),
   }));
 }

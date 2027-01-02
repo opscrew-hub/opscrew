@@ -9,6 +9,7 @@ import {
   OPSCREW_FIELD_MANAGER,
   planK8s,
   readWorkloadContainers,
+  type SeenSecrets,
 } from "@opscrew/connector-kubernetes";
 import { OpsCrewError } from "@opscrew/core";
 import {
@@ -172,6 +173,8 @@ export async function buildK8sSecrets(
 export interface KubernetesInput {
   /** The connection, when the caller made it already. */
   readonly resolved?: ResolvedK8sClient;
+  /** The namespace's Secrets as they were when this computer's values were compared with them. */
+  readonly seen?: SeenSecrets;
   /** The token of the tunnel OpsCrew created for the app. */
   readonly tunnelToken?: string;
   /** The Secret the pods pull the app's image with; absent, the namespace's stays as it is. */
@@ -465,6 +468,7 @@ export async function provisionKubernetes(
     }),
     secrets: secrets.secretValues,
     valueKey,
+    seen: { ...planned.seen, ...input.seen },
     awaitingImage: awaitingDeployments(planned.plan.manifests as readonly K8sResource[]),
     ...(k8sServices?.wait !== undefined && { wait: k8sServices.wait }),
   });

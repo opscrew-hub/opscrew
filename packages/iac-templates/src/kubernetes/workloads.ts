@@ -25,6 +25,7 @@ export type K8sComponent =
   | "tunnel"
   | "database"
   | "snapshot"
+  | "passwords"
   | "restore"
   | "drill"
   | "drill-check"

@@ -148,6 +148,16 @@ describe("the snapshots of a database in the cluster", () => {
     expect(puts).toEqual(["db.dump.age", "about.json.age"]);
   });
 
+  it("use the image the cluster's database runs, in the dump and in the record", () => {
+    const plan = clusterPlan({ offsite: R2 });
+    const image = `postgres:17.99-alpine@sha256:${"ab".repeat(32)}`;
+    const job = renderSnapshotJob(plan, "manual", { images: { db: image } }) as K8sObject;
+    const { spec } = (job.spec as unknown as JobSpec).template;
+    expect(spec.initContainers.at(-1)?.image).toBe(image);
+    expect(scriptOf(spec.containers[0])).toContain(image);
+    expect(JSON.stringify(job)).not.toContain(IMAGES.postgres.ref);
+  });
+
   it("leave the disk of the node room, which the live database may be on", () => {
     const dump = scriptOf(jobOf(clusterPlan({ offsite: R2 })).template.spec.initContainers[1]);
     const size = dump.indexOf("SELECT pg_database_size('\\''app'\\'') / 1024");

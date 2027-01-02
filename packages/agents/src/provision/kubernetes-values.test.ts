@@ -264,7 +264,10 @@ describe.skipIf(!findExecutable("git"))("a second computer and the cluster's Sec
     const touched = cluster.patchCalls.slice(patched).map(({ body }) => body.metadata.name);
     expect(touched).toContain("shop-web");
     expect(touched).not.toContain("shop-db-db");
-    expect(handler.requests.at(-1)?.details).not.toContain("shop-db-db");
+    const { details } = handler.requests.at(-1) ?? {};
+    expect(details).not.toContain("shop-db-db");
+    expect(details).toContain("The database db in the namespace stays as it is");
+    expect(details).not.toContain("External database");
   });
 
   it("rolls back while the plan's database isn't in the cluster, whatever its version", async () => {

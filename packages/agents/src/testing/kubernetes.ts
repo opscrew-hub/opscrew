@@ -7,6 +7,8 @@ import {
   type K8sConnectionConfig,
   type K8sResource,
   type K8sTransport,
+  type K8sTransportRequest,
+  type K8sTransportResponse,
   OPSCREW_CI_FIELD_MANAGER,
   OPSCREW_FIELD_MANAGER,
 } from "@opscrew/connector-kubernetes";
@@ -180,6 +182,8 @@ export interface FakeK8sClusterOptions {
   metricsStatus?: number;
   liveObjects?: K8sResource[];
   podLogs?: Record<string, { current?: string; previous?: string; streamChunks?: string[] }>;
+  /** Logs by `<pod>/<container>`; a container that isn't here has none, as one that hasn't started. */
+  containerLogs?: Record<string, string>;
   releaseJobOutcome?: "Complete" | "Failed";
   releaseJobLogs?: string;
   /** What the Ingress controller reports on every Ingress (default: no address yet). */
@@ -237,6 +241,10 @@ export class FakeK8sCluster {
     body: K8sResource;
   }> = [];
   readonly deleteCalls: Array<{ path: string }> = [];
+  /** A test's own answer to a request, before the cluster's: `undefined` leaves it to the cluster. */
+  answer: ((request: K8sTransportRequest) => K8sTransportResponse | undefined) | undefined;
+  /** How many versions of a Secret were written. */
+  private versions = 0;
   readonly logRequests: Array<{
     pod: string;
     query?: Record<string, string | number | boolean | undefined>;
@@ -252,6 +260,7 @@ export class FakeK8sCluster {
     string,
     { current?: string; previous?: string; streamChunks?: string[] }
   >;
+  private readonly containerLogs: Record<string, string> | undefined;
   private readonly releaseJobOutcome: "Complete" | "Failed";
   private readonly releaseJobLogs: string;
   private readonly ingressAddress: FakeK8sClusterOptions["ingressAddress"];
@@ -265,6 +274,7 @@ export class FakeK8sCluster {
     this.deniedResources = new Set(options.deniedResources ?? []);
     this.metricsStatus = options.metricsStatus ?? 200;
     this.podLogs = options.podLogs ?? {};
+    this.containerLogs = options.containerLogs;
     this.releaseJobOutcome = options.releaseJobOutcome ?? "Complete";
     this.releaseJobLogs = options.releaseJobLogs ?? "migration ok\n";
     this.ingressAddress = options.ingressAddress;
@@ -328,6 +338,8 @@ export class FakeK8sCluster {
       clusterServer: this.clusterServer,
       clusterCaSha256: this.clusterCaSha256,
       request: async (req) => {
+        const own = this.answer?.(req);
+        if (own !== undefined) return own;
         if (req.path === "/apis/authorization.k8s.io/v1/selfsubjectaccessreviews") {
           const parsed = JSON.parse(req.body ?? "{}") as {
             spec?: {
@@ -383,6 +395,12 @@ export class FakeK8sCluster {
         if (logMatch !== null && req.method === "GET") {
           const podName = decodeURIComponent(logMatch[1] as string);
           this.logRequests.push({ pod: podName, query: req.query });
+          if (this.containerLogs !== undefined) {
+            const body = this.containerLogs[`${podName}/${req.query?.container}`];
+            if (body !== undefined) return { status: 200, headers: {}, body };
+            const message = `container "${req.query?.container}" in pod "${podName}" has no log yet`;
+            return { status: 400, headers: {}, body: JSON.stringify({ message }) };
+          }
           const entry = this.podLogs[podName];
           const text =
             req.query?.previous === true
@@ -518,6 +536,15 @@ export class FakeK8sCluster {
           }
 
           const merged = this.mergePatch(existing, body, manager, force);
+          // Only a Secret's version is looked at; one in the patch must be the live one.
+          if (body.kind === "Secret" && !dryRun) {
+            const sent = body.metadata.resourceVersion;
+            if (sent !== undefined && sent !== existing?.metadata.resourceVersion) {
+              const message = "Operation cannot be fulfilled: the object has been modified";
+              return { status: 409, headers: {}, body: JSON.stringify({ message }) };
+            }
+            merged.metadata.resourceVersion = String(++this.versions);
+          }
           if (!dryRun) {
             this.put(merged);
           }
@@ -621,6 +648,7 @@ export class FakeK8sCluster {
         };
       }
     } else {
+      if (patch.kind === "PersistentVolumeClaim") base.metadata.uid ??= `uid-${++this.made}`;
       base.metadata.generation = 1;
     }
 

@@ -197,6 +197,15 @@ export function keptServiceImage(committed: string, rendered: string): string {
   return hold(was, ours) > 0 ? committed : rendered;
 }
 
+/** True when both images are of one repository and name the same major version. */
+export function sameMajorImage(one: string, other: string): boolean {
+  const [a, b] = [imageOf(one), imageOf(other)];
+  const major = a === undefined ? undefined : pinVersion(a)?.major;
+  return (
+    major !== undefined && b !== undefined && a?.repo === b.repo && pinVersion(b)?.major === major
+  );
+}
+
 /**
  * The pin of a service the committed file lacks: the committed one of its image that holds its place
  * most strongly ({@link hold}), of those the highest version and then the first, or else the rendered

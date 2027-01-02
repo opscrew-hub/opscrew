@@ -4,6 +4,8 @@
  */
 import { durationText, listText, OpsCrewError, realSleep } from "@opscrew/core";
 import type { K8sWaitOptions } from "./apply";
+import { isOwnResource, type K8sResourceOwner } from "./ownership";
+import { lostNode, type PodProblem, podProblem, problemText } from "./pod-problem";
 import {
   K8sApiError,
   type K8sClient,
@@ -138,16 +140,66 @@ export function volumeGrowthError(
 
 /**
  * The volumes of OpsCrew's databases in the namespace, other apps' too; none where OpsCrew's login
- * may not list them.
+ * may not list them, which `onUnseen` is told.
  */
-export async function listVolumes(client: K8sClient, namespace: string): Promise<K8sResource[]> {
+export async function listVolumes(
+  client: K8sClient,
+  namespace: string,
+  onUnseen?: () => void,
+): Promise<K8sResource[]> {
   const labelSelector = `${OPSCREW_MANAGED_BY_LABEL}=${OPSCREW_MANAGED_BY_VALUE},${OPSCREW_COMPONENT_LABEL}=${OPSCREW_DATABASE_COMPONENT}`;
   try {
     const { apiVersion, kind } = K8S_VOLUME_CLAIM;
     return await client.listResources(namespace, apiVersion, kind, { labelSelector });
   } catch (error) {
-    if (error instanceof K8sApiError && (error.status === 403 || error.status === 404)) return [];
-    throw error;
+    if (error instanceof K8sApiError && error.status === 404) return [];
+    if (!(error instanceof K8sApiError) || error.status !== 403) throw error;
+    onUnseen?.();
+    return [];
+  }
+}
+
+/** Stops before a volume that isn't the one the approved plan deletes. */
+export async function assertSameVolumes(
+  client: K8sClient,
+  namespace: string,
+  owner: K8sResourceOwner,
+  volumes: readonly { readonly name: string; readonly uid: string }[],
+): Promise<void> {
+  for (const { name, uid } of volumes) {
+    const live = await client.getResource(namespace, { ...K8S_VOLUME_CLAIM, name });
+    if (live === undefined || (live.metadata.uid === uid && isOwnResource(live, owner))) continue;
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `The volume "${name}" in namespace "${namespace}" isn't the one this plan was made for. Nothing was deleted.`,
+      { hint: "Run the command again and look at the new plan before you approve it." },
+    );
+  }
+}
+
+/** How long a deleted volume's database may take to stop before the command goes on without it. */
+const VOLUME_TIMEOUT_MS = 5 * 60_000;
+
+/**
+ * Deletes one volume, only if it is still the one with `uid`. `false`: the cluster was told, and the
+ * volume goes once its database's Pod is gone, which hasn't happened yet.
+ */
+export async function deleteVolume(
+  client: K8sClient,
+  namespace: string,
+  { name, uid }: { readonly name: string; readonly uid: string },
+  options: K8sWaitOptions = {},
+): Promise<boolean> {
+  const ref = { ...K8S_VOLUME_CLAIM, name };
+  const now = options.now ?? Date.now;
+  const startedAt = now();
+  if ((await client.deleteResource(namespace, ref, undefined, { uid })) === "not-found")
+    return true;
+  for (;;) {
+    const live = await client.getResource(namespace, ref);
+    if (live === undefined || live.metadata.uid !== uid) return true;
+    if (now() - startedAt >= (options.timeoutMs ?? VOLUME_TIMEOUT_MS)) return false;
+    await (options.sleep ?? realSleep)(options.intervalMs ?? DEFAULT_INTERVAL_MS);
   }
 }
 
@@ -155,71 +207,6 @@ export async function listVolumes(client: K8sClient, namespace: string): Promise
 const STUCK_MS = 2 * 60_000;
 const DEFAULT_TIMEOUT_MS = 10 * 60_000;
 const DEFAULT_INTERVAL_MS = 2_000;
-
-interface ContainerStatus {
-  name?: string;
-  ready?: boolean;
-  image?: string;
-  state?: { waiting?: { reason?: string; message?: string } };
-  lastState?: { terminated?: { exitCode?: number; reason?: string; message?: string } };
-}
-
-/** How much of a stopped container's log an error quotes. */
-const LOG_LINES = 3;
-
-/** What is wrong with a database's Pod. `stuck`: waiting longer won't help. */
-function podProblem(pod: K8sResource): { text: string; stuck: boolean } | undefined {
-  const status = (pod.status ?? {}) as {
-    conditions?: { type?: string; status?: string; message?: string }[];
-    initContainerStatuses?: ContainerStatus[];
-    containerStatuses?: ContainerStatus[];
-  };
-  for (const container of [
-    ...(status.initContainerStatuses ?? []),
-    ...(status.containerStatuses ?? []),
-  ]) {
-    const waiting = container.state?.waiting;
-    const why = waiting?.message === undefined ? "" : ` (${waiting.message})`;
-    switch (waiting?.reason) {
-      case "ErrImagePull":
-      case "ImagePullBackOff":
-      case "InvalidImageName":
-        return { text: `its image ${container.image} can't be pulled${why}`, stuck: true };
-      case "CreateContainerConfigError":
-      case "CreateContainerError":
-      case "RunContainerError":
-        return { text: `its container "${container.name}" can't start${why}`, stuck: true };
-      case "CrashLoopBackOff": {
-        const last = container.lastState?.terminated;
-        const exit =
-          last === undefined
-            ? ""
-            : last.reason === "OOMKilled"
-              ? ", as it needs more memory than the plan gives it"
-              : `, last with exit code ${last.exitCode}`;
-        // The end of its log, which Kubernetes keeps for the containers that ask for it.
-        const log = last?.message?.trim().split("\n").slice(-LOG_LINES).join("\n");
-        return {
-          text: `its container "${container.name}" keeps stopping${exit}${log ? ` (${log})` : ""}`,
-          stuck: true,
-        };
-      }
-    }
-  }
-  const unscheduled = status.conditions?.find(
-    (condition) => condition.type === "PodScheduled" && condition.status === "False",
-  );
-  if (unscheduled !== undefined) {
-    return {
-      text: `no node can take its Pod (${unscheduled.message ?? "the cluster gives no reason"})`,
-      stuck: false,
-    };
-  }
-  const notReady = status.containerStatuses?.find((container) => container.ready === false);
-  return notReady === undefined
-    ? undefined
-    : { text: `its container "${notReady.name}" runs but isn't ready`, stuck: false };
-}
 
 /**
  * Waits until a database's StatefulSet runs the version just applied and its one Pod is ready. A Pod
@@ -235,7 +222,7 @@ export async function waitForStatefulSet(
   const sleep = options.sleep ?? realSleep;
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const startedAt = now();
-  let problem: { text: string; stuck: boolean } | undefined;
+  let problem: PodProblem | undefined;
   let stuckSince: number | undefined;
 
   for (;;) {
@@ -251,26 +238,29 @@ export async function waitForStatefulSet(
     ) {
       return;
     }
-    // Until the Pod is of this version, what it says is about the one before.
     const pod = observed
       ? await client.getResource(namespace, { apiVersion: "v1", kind: "Pod", name: `${name}-0` })
       : undefined;
-    const current =
-      pod?.metadata.labels?.["controller-revision-hash"] === status.updateRevision
-        ? pod
-        : undefined;
-    problem = current === undefined ? undefined : podProblem(current);
+    // Until the Pod is of this version, what it says is about the one before. Only a lost node
+    // matters then: the old Pod never goes.
+    const current = pod?.metadata.labels?.["controller-revision-hash"] === status.updateRevision;
+    problem =
+      pod === undefined ? undefined : current ? podProblem(pod, now()) : lostNode(pod, now());
     stuckSince = problem?.stuck === true ? (stuckSince ?? now()) : undefined;
 
     const waited = now() - startedAt;
     const stuck = stuckSince !== undefined && now() - stuckSince >= STUCK_MS;
     if (stuck || waited >= timeoutMs) {
-      const why = problem === undefined ? "its Pod isn't ready" : client.redact(problem.text);
+      const why =
+        problem === undefined ? "its Pod isn't ready" : client.redact(problemText(problem));
       throw new OpsCrewError(
         "COMMAND_FAILED",
         `The database "${name}" in namespace "${namespace}" didn't start within ${durationText(waited)}: ${why}. Its volume is untouched.`,
         {
-          hint: "If the last change to the plan broke it, take that change back and run `opscrew provision` again: the cluster then replaces the Pod, on the same volume. Otherwise see `opscrew status` and `opscrew logs`.",
+          hint:
+            problem?.stuck === true && problem.hint !== undefined
+              ? problem.hint
+              : `${problem?.hint === undefined ? "" : `${problem.hint} `}If the last change to the plan broke it, take that change back and run \`opscrew provision\` again: the cluster then replaces the Pod, on the same volume. Otherwise see \`opscrew status\`, and \`opscrew logs --service <the database's name>\`.`,
         },
       );
     }

@@ -7,8 +7,10 @@
 import { readFile, rm } from "node:fs/promises";
 import type { GitClient } from "@opscrew/connector-github";
 import { readTextIfExists, toPosixRelative, writeFileAtomic } from "@opscrew/core";
-import type { DeployPlan } from "@opscrew/plan-schema";
+import { k8sOffsiteSecretName } from "@opscrew/iac-templates";
+import { type DeployPlan, kubernetesDatabases } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
+import { commandFlags } from "../environments/choice";
 import { type GitHubSetup, setupGitHub } from "../provision/credentials";
 import {
   type GitPlatformSetup,
@@ -54,6 +56,23 @@ export async function rotatedKeyRepository(
   return setupGitPlatform(deps, plan, {
     ...(services.gitPlatform !== undefined ? { client: services.gitPlatform } : {}),
   });
+}
+
+/**
+ * What to do about the snapshots of the databases in the app's cluster: it encrypts them to the key
+ * provision gave it, and goes on with that one.
+ */
+async function clusterCopiesNote(
+  deps: Pick<PhaseDeps, "paths">,
+  plan: DeployPlan,
+  noun: string,
+): Promise<string | undefined> {
+  if (kubernetesDatabases(plan).length === 0 || k8sOffsiteSecretName(plan) === undefined) {
+    return undefined;
+  }
+  const { root, environment, app } = deps.paths;
+  const provision = `opscrew provision${await commandFlags(root, environment, app)}`;
+  return `The snapshots of the app's database in your cluster still go to the old key. Once the ${noun} is merged and pulled here, run \`${provision}\`, which gives the cluster the new one. Keep the old key: every snapshot made until then opens only with it.`;
 }
 
 /**
@@ -214,9 +233,12 @@ export async function publishRotatedKey(
           throw error;
         });
   const stored = await storedKeyNote(repository, rotated.handover.path);
+  const notes = [stored, await clusterCopiesNote(deps, plan, noun)].filter(
+    (note) => note !== undefined,
+  );
   return {
     handover: rotated.handover,
-    message: stored === undefined ? rotated.message : `${rotated.message} ${stored}`,
+    message: [rotated.message, ...notes].join(" "),
     noun,
     branch: published.branch,
     pushed: published.pushed,

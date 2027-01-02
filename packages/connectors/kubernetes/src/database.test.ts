@@ -73,9 +73,11 @@ function namespaceWith(
   {
     denied = () => false,
     refuse,
+    inUse = () => false,
   }: {
     denied?: (right: { verb: string; resource: string }) => boolean;
     refuse?: (applied: K8sResource) => { status: number; message: string } | undefined;
+    inUse?: (deleted: K8sResource) => boolean;
   } = {},
 ) {
   const objects = new Map(live.map((item) => [`${item.kind}/${item.metadata.name}`, item]));
@@ -140,7 +142,13 @@ function namespaceWith(
       const item = objects.get(key);
       if (item === undefined) return answer(404, { reason: "NotFound" });
       if (method === "DELETE") {
+        const { preconditions } = JSON.parse(body ?? "{}");
+        if (preconditions?.uid !== undefined && preconditions.uid !== item.metadata.uid) {
+          return answer(409, { reason: "Conflict" });
+        }
         changes.push(`delete ${key}`);
+        // A volume stays until no Pod uses it.
+        if (inUse(item)) return answer(200, item);
         objects.delete(key);
       }
       return answer(200, item);
@@ -434,6 +442,110 @@ describe("a database's volume", () => {
     expect(warnings).toEqual([expect.stringContaining("starts with a new, empty one")]);
     const first = namespaceWith();
     expect((await planK8s(first.client, input())).warnings).toEqual([]);
+  });
+});
+
+describe("destroy with the data", () => {
+  const withUid = (uid = "volume-1"): K8sResource => ({
+    ...claim(),
+    metadata: { ...claim().metadata, uid },
+  });
+  const everything = () => [withUid(), statefulSet(), service, secret, web()];
+  const destroy = { action: "destroy", manifests: [], secrets: [], deleteData: true } as const;
+  const approved = (hash: string) => ({
+    approvedHash: hash,
+    allowDestroy: true,
+    confirmPhrase: NAMESPACE,
+  });
+
+  it("deletes the volume after its database, and its passwords last", async () => {
+    const { client, objects, changes } = namespaceWith(everything());
+    const planned = await planK8s(client, input(destroy));
+    expect(planned.plan.deleteVolumes).toEqual([{ name: DB, uid: "volume-1" }]);
+    expect(planned.kept).toEqual([]);
+    expect(names(planned.diffs.map(({ ref }) => ref))).toContain(`PersistentVolumeClaim/${DB}`);
+    const result = await applyK8s(client, planned.plan, approved(planned.hash));
+    expect(result.deletedVolumes).toEqual([DB]);
+    expect(changes.slice(-2)).toEqual([
+      `delete PersistentVolumeClaim/${DB}`,
+      `delete Secret/${DB}`,
+    ]);
+    expect(changes.indexOf(`delete StatefulSet/${DB}`)).toBeLessThan(
+      changes.indexOf(`delete PersistentVolumeClaim/${DB}`),
+    );
+    expect(objects.size).toBe(0);
+  });
+
+  it("finds what an earlier destroy kept", async () => {
+    const { client, objects } = namespaceWith([withUid(), secret]);
+    const { plan, hash } = await planK8s(client, input(destroy));
+    await applyK8s(client, plan, approved(hash));
+    expect(objects.size).toBe(0);
+  });
+
+  it("is only ever part of a destroy that asked for it", async () => {
+    const { client } = namespaceWith(everything());
+    const kept = await planK8s(client, input({ ...destroy, deleteData: false }));
+    expect(kept.plan).not.toHaveProperty("deleteVolumes");
+    expect(names(kept.kept)).toEqual([`PersistentVolumeClaim/${DB}`, `Secret/${DB}`]);
+    const applied = await planK8s(client, input({ deleteData: true }));
+    expect(applied.plan).not.toHaveProperty("deleteVolumes");
+    const tampered = { ...applied.plan, deleteVolumes: [{ name: DB, uid: "volume-1" }] };
+    expect(K8sPlanSchema.safeParse(tampered).error?.issues[0]?.message).toBe(
+      "only a destroy deletes a database's volume",
+    );
+  });
+
+  it("changes nothing without the typed name, or once the volume is another one", async () => {
+    const { client, objects, changes } = namespaceWith(everything());
+    const { plan, hash } = await planK8s(client, input(destroy));
+    await refusal(applyK8s(client, plan, { approvedHash: hash, allowDestroy: true }));
+    objects.set(`PersistentVolumeClaim/${DB}`, withUid("volume-2"));
+    const error = await refusal(applyK8s(client, plan, approved(hash)));
+    expect(error.message).toContain("isn't the one this plan was made for");
+    expect(changes).toEqual([]);
+  });
+
+  it("never touches another app's volume in the namespace", async () => {
+    const other = withUid("volume-9");
+    other.metadata = {
+      ...other.metadata,
+      name: "blog-db-db",
+      labels: { ...labels, ...ownerLabels({ app: "blog", environment: "prod" }) },
+    };
+    const { client, objects } = namespaceWith([...everything(), other]);
+    const { plan, hash } = await planK8s(client, input(destroy));
+    expect(plan.deleteVolumes).toEqual([{ name: DB, uid: "volume-1" }]);
+    await applyK8s(client, plan, approved(hash));
+    expect([...objects.keys()]).toEqual(["PersistentVolumeClaim/blog-db-db"]);
+  });
+
+  it("says when the volume waits for a Pod that doesn't go", async () => {
+    const { client, changes } = namespaceWith(everything(), {
+      inUse: ({ kind }) => kind === "PersistentVolumeClaim",
+    });
+    const { plan, hash } = await planK8s(client, input(destroy));
+    let clock = 0;
+    const wait = {
+      now: () => clock,
+      sleep: async (ms: number) => {
+        clock += ms;
+      },
+    };
+    const result = await applyK8s(client, plan, { ...approved(hash), wait });
+    expect(result.leavingVolumes).toEqual([DB]);
+    expect(result.deletedVolumes).toEqual([]);
+    expect(changes.some((change) => change.includes("Pod"))).toBe(false);
+  });
+
+  it("needs the rights of a database only where one may be", async () => {
+    const denied = ({ resource }: { resource: string }) => resource === "persistentvolumeclaims";
+    const without = namespaceWith([web()], { denied });
+    const planned = await planK8s(without.client, input(destroy));
+    expect(planned.warnings).toEqual([expect.stringContaining("may not see volumes")]);
+    const left = namespaceWith([secret], { denied });
+    const error = await refusal(planK8s(left.client, input(destroy)));
+    expect(error.hint).toContain("kubectl apply -f opscrew/k8s/bootstrap-rbac.yaml");
   });
 });
 

@@ -57,6 +57,7 @@ async function onGitHub(temp: TempProject): Promise<void> {
 async function setupKubernetesProject(options?: {
   cluster?: FakeK8sCluster;
   envFile?: Record<string, string>;
+  plan?: Parameters<typeof testKubernetesPlan>[0];
 }) {
   project = await tempProject();
   const cluster = options?.cluster ?? new FakeK8sCluster({ namespace: "shop-prod" });
@@ -68,7 +69,11 @@ async function setupKubernetesProject(options?: {
     env.OPSCREW_APP_ENV_FILE = envPath;
   }
   const paths = resolveProjectPaths(project.root, { env });
-  const plan = testKubernetesPlan({ namespace: "shop-prod", deployed: true });
+  const plan = testKubernetesPlan({
+    namespace: "shop-prod",
+    deployed: true,
+    ...options?.plan,
+  });
   await onGitHub(project);
   await writeArtifact("plan", paths.files.plan, plan);
   return { project, cluster, plan, env, paths };
@@ -238,6 +243,7 @@ describe("Kubernetes CLI commands (T11112)", () => {
     const badDestroyCtx = makeCtx(temp, env, cluster);
     expect(await run(badDestroyCtx, "destroy", "--undo-host")).toBe(2);
     expect(badDestroyCtx.errors).toContain("--undo-host");
+    expect(badDestroyCtx.errors).toContain("--delete-data");
 
     const destroyPlanCtx = makeCtx(temp, env, cluster);
     expect(await run(destroyPlanCtx, "destroy", "--plan-only"), destroyPlanCtx.errors).toBe(0);
@@ -245,12 +251,68 @@ describe("Kubernetes CLI commands (T11112)", () => {
     expect(cluster.get("apps/v1", "Deployment", "shop-web")).toBeDefined();
 
     const destroyCtx = makeCtx(temp, env, cluster);
-    expect(await run(destroyCtx, "destroy", "--confirm", "shop"), destroyCtx.errors).toBe(0);
+    expect(
+      await run(destroyCtx, "destroy", "--delete-data", "--confirm", "shop"),
+      destroyCtx.errors,
+    ).toBe(0);
     expect(destroyCtx.output).toContain("Applied Kubernetes teardown plan");
     expect(destroyCtx.output).toContain(
       "kubectl -n shop-prod delete rolebinding,role,serviceaccount opscrew-deployer",
     );
     expect(cluster.get("apps/v1", "Deployment", "shop-web")).toBeUndefined();
+  });
+
+  it("rotates a database's password by its name, apart from the app's own secrets", async () => {
+    const {
+      project: temp,
+      env,
+      cluster,
+    } = await setupKubernetesProject({
+      plan: {
+        database: { sizeGb: 10 },
+        env: [
+          { name: "SESSION_SECRET", secret: true, source: "generated" },
+          { name: "DATABASE_URL", secret: true, source: "derived" },
+        ],
+      },
+    });
+    const hashIn = (text: string) => text.match(/([0-9a-f]{64})/)?.[1] ?? "";
+    const database = () => cluster.get("v1", "Secret", "shop-db-db")?.data;
+    const planned = makeCtx(temp, env, cluster);
+    const provision = ["provision", "--public-image", "--yes"];
+    expect(await run(planned, ...provision, "--plan-only"), planned.errors).toBe(0);
+    const approve = planned.output.match(/--approve ([0-9a-f]{64})/)?.[1] ?? "";
+    const made = makeCtx(temp, env, cluster);
+    expect(await run(made, ...provision, "--approve", approve), made.errors).toBe(0);
+
+    const list = makeCtx(temp, env, cluster);
+    expect(await run(list, "rotate"), list.errors).toBe(0);
+    expect(list.output).toContain("A Job in the cluster gives PostgreSQL its new passwords");
+
+    const before = database();
+    const look = makeCtx(temp, env, cluster);
+    expect(await run(look, "rotate", "db", "--plan-only"), look.errors).toBe(0);
+    expect(database()).toEqual(before);
+    const turn = makeCtx(temp, env, cluster);
+    const hash = hashIn(look.output);
+    expect(await run(turn, "rotate", "db", "--approve", hash), turn.errors).toBe(0);
+    expect(database()).not.toEqual(before);
+    expect(Object.keys(database() as object)).toEqual(Object.keys(before as object));
+    for (const value of Object.values(database() as Record<string, string>)) {
+      expect(turn.output).not.toContain(Buffer.from(value, "base64").toString());
+    }
+
+    for (const [args, says] of [
+      [["db", "--undo"], "nothing to undo"],
+      [["app", "--undo"], "have no undo on a Kubernetes cluster"],
+      [["db", "app", "--plan-only"], "change in two plans"],
+      [["SESSION_SECRET"], "rotate together"],
+      [["cache"], "no database of shop"],
+    ] as const) {
+      const refused = makeCtx(temp, env, cluster);
+      expect(await run(refused, "rotate", ...args), args.join(" ")).not.toBe(0);
+      expect(refused.errors).toContain(says);
+    }
   });
 
   it("goes from the interview to a deployment and its removal (T11115)", async () => {

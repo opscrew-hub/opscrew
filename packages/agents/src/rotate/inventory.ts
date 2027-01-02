@@ -26,6 +26,7 @@ import {
   type CredentialEntry,
   type DeployPlan,
   isManagedCloudTarget,
+  kubernetesDatabases,
   linuxGsmOf,
   type MailServer,
   monitoringOf,
@@ -130,6 +131,12 @@ function serviceCredential(service: PlanService): Omit<Credential, "date"> {
     ? credential
     : { ...credential, changes: `${credential.changes} ${kept}` };
 }
+
+/** {@link serviceCredential} of a database in the user's cluster, which has no standby. */
+const clusterCredential = (service: PlanService): Omit<Credential, "date"> => ({
+  ...rotatingCredential(service),
+  changes: `A Job in the cluster gives ${serviceSpec(service.kind).title} its new passwords, then the app's pods are replaced one after another. Until then, usually a minute or two, the running ones keep their connections and can't open new ones.`,
+});
 
 /** {@link serviceCredential} without what a standby keeps. */
 function rotatingCredential(service: PlanService): Omit<Credential, "date"> {
@@ -382,9 +389,13 @@ export async function credentialInventory(
       service.kind === "postgres"
         ? generated.dbPassword !== undefined
         : generated.services?.[service.name] !== undefined;
+    const inCluster = kubernetesDatabases(plan);
     for (const service of plan.services) {
       if (serviceSecrets(service).length === 0) continue;
-      if (service.enabled || kept(service)) made.push(serviceCredential(service));
+      if (inCluster.includes(service)) made.push(clusterCredential(service));
+      // Nothing else of a cluster's app has a password OpsCrew made.
+      else if (plan.target.provider === "kubernetes") continue;
+      else if (service.enabled || kept(service)) made.push(serviceCredential(service));
     }
     made.push(
       ...appSecretCredentials(

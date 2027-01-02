@@ -12,6 +12,7 @@ import {
   assertOwnResources,
   checkNamespaceRbac,
   requiredRbacRules,
+  type SeenSecrets,
 } from "@opscrew/connector-kubernetes";
 import { OpsCrewError, readTextIfExists, writeFileAtomic } from "@opscrew/core";
 import { gitPlatformByCicdProvider } from "@opscrew/git-platforms";
@@ -169,7 +170,7 @@ export async function provisionKubernetesApp(
   requireR2Cloudflare(plan, cloudflare);
   const resolved = await resolveK8sClient(deps, plan, services.kubernetes);
   await checkNamespace(deps, plan, options, resolved, command);
-  await requireAppValues(deps, plan, options, { repository, resolved, command });
+  const seen = await requireAppValues(deps, plan, options, { repository, resolved, command });
   const asked = await offsitePreflight(deps, plan, services, {
     command,
     planOnly,
@@ -278,6 +279,7 @@ export async function provisionKubernetesApp(
   // 4. The namespace's resources.
   const cluster = await provisionKubernetes(deps, plan, options, {
     resolved,
+    seen,
     pull,
     command,
     ...(offsite !== undefined && { offsite: offsite.values }),
@@ -380,24 +382,26 @@ async function repositoryOf(
 
 /**
  * Stops before any change when this computer lacks values the app already has, in the cluster or
- * in the build's secrets on GitHub: new or older ones would take their place (#580).
+ * in the build's secrets on GitHub: new or older ones would take their place (#580). Returns what it
+ * saw in the cluster.
  */
 async function requireAppValues(
   deps: PhaseDeps,
   plan: DeployPlan,
   options: ProvisionOptions,
   input: { repository: Repository; resolved: ResolvedK8sClient; command: string },
-): Promise<void> {
+): Promise<SeenSecrets> {
   const { repository, resolved, command } = input;
   const mayRefuse = onlyPlans(options);
   const look = { again: command, planOnly: options.planOnly, mayRefuse };
-  await requireClusterValues(deps, plan, resolved.client, look);
+  const seen = await requireClusterValues(deps, plan, resolved.client, look);
   const { github } = repository;
-  if (github === undefined || options.secrets === false) return;
+  if (github === undefined || options.secrets === false) return seen;
   await requireNewestValues(deps, plan, github, {
     ...look,
     there: () => appSetUp(plan, { github, mayRefuse }),
   });
+  return seen;
 }
 
 /**

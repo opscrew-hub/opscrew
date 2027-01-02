@@ -4,7 +4,7 @@ import { join } from "node:path";
 import type { GitPlatformClient } from "@opscrew/contracts";
 import { ageKeyKind, exists, findExecutable, generateAgeIdentity } from "@opscrew/core";
 import { gitPlatform } from "@opscrew/git-platforms";
-import { readArtifact } from "@opscrew/plan-schema";
+import { DeployPlanSchema, readArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { FakeSops } from "../secrets/__fixtures__/fake-sops";
 import {
@@ -23,6 +23,7 @@ import {
   FakeGitHub,
   projectRunner,
   ScriptedApprovalHandler,
+  testKubernetesPlan,
   testPlan,
 } from "../testing";
 import { publishRotatedKey, type RotatedKeyRepository } from "./addons";
@@ -111,6 +112,23 @@ describe.skipIf(findExecutable("git") === undefined)("publishRotatedKey", () => 
     expect(recordCommitted).toContain("recovery-key:");
     const generated = JSON.parse(await readFile(generatedValuesFile(r.deps), "utf8"));
     expect(generated.generations).toEqual({ "recovery-key": 2 });
+  });
+
+  it("says that a cluster's snapshots go to the old key until the next provision", async () => {
+    const r = await rotatable();
+    const plan = DeployPlanSchema.parse({
+      ...testKubernetesPlan({ database: { sizeGb: 10 } }),
+      snapshots: { offsite: { provider: "hetzner", bucket: "shop-backups", region: "fsn1" } },
+    });
+    const { message } = await publishRotatedKey(r.deps, {
+      git: r.git,
+      repository: r.github,
+      plan,
+      keyOut: join(r.keys, "new.txt"),
+    });
+    expect(message).toContain("in your cluster still go to the old key");
+    expect(message).toContain("run `opscrew provision`, which gives the cluster the new one");
+    expect(message).toContain("Keep the old key");
   });
 
   it("says when to replace the key GitHub holds, also when it can't be read", async () => {

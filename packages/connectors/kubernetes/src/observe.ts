@@ -1,4 +1,6 @@
 import { OpsCrewError } from "@opscrew/core";
+import { type ObservedDatabase, observeDatabases } from "./database-status";
+import { readK8sHold } from "./hold";
 import { readWorkloadContainers } from "./plan";
 import {
   K8S_NAMESPACE_PATTERN,
@@ -91,6 +93,10 @@ export interface NamespaceStatusSnapshot {
   readonly hpas: readonly ObservedHpa[];
   readonly cronJobs: readonly ObservedCronJob[];
   readonly warningEvents: readonly ObservedWarningEvent[];
+  /** A restore holds the app: its pods are stopped, and nothing deploys until it ends. */
+  readonly held?: true;
+  /** Undefined: OpsCrew's login may not see databases there. */
+  readonly databases?: readonly ObservedDatabase[];
 }
 
 /** Options for reading or streaming pod logs (`FR-11109`, `R5.1`). */
@@ -138,6 +144,7 @@ export async function observeNamespaceStatus(
   client: K8sClient,
   namespace: string,
   filter: { readonly app: string; readonly environment: string },
+  now: () => number = Date.now,
 ): Promise<NamespaceStatusSnapshot> {
   if (!K8S_NAMESPACE_PATTERN.test(namespace)) {
     throw new OpsCrewError("INVALID_INPUT", `Invalid Kubernetes namespace "${namespace}".`);
@@ -154,6 +161,9 @@ export async function observeNamespaceStatus(
     safeListOptional(client, namespace, "batch/v1", "CronJob", { labelSelector }),
     safeListOptional(client, namespace, "v1", "Event"),
   ]);
+
+  const databases = await observeDatabases(client, namespace, labelSelector, rawPods, now());
+  const hold = await readK8sHold(client, namespace, filter);
 
   const deployments: ObservedDeployment[] = rawDeployments.map((dep) => {
     const spec = asRec(dep.spec);
@@ -305,6 +315,8 @@ export async function observeNamespaceStatus(
     hpas,
     cronJobs,
     warningEvents,
+    ...(hold !== undefined && { held: true as const }),
+    ...(databases !== undefined && { databases }),
   };
 }
 

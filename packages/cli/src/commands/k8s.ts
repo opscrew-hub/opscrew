@@ -236,7 +236,7 @@ function registerCheck(k8s: Command, ctx: CliContext): void {
   k8s
     .command("check")
     .description(
-      "Read whether an app's pods are ready and its scheduled jobs' last runs succeeded (used by OpsCrew's scheduled check)",
+      "Read whether an app's pods and databases are ready and its scheduled jobs' last runs succeeded (used by OpsCrew's scheduled check)",
     )
     .requiredOption("--namespace <namespace>", "The app's namespace")
     .requiredOption("--app <name>", "Application name")

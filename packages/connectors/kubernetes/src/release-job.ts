@@ -65,6 +65,17 @@ export const snapshotJobWords = (again: string, goOn?: string): JobWords => ({
     `Another snapshot of the app's databases is being taken in namespace "${namespace}" (Job "${other}"), so this one did not start. Nothing was changed.`,
 });
 
+const PASSWORD_WORDS: JobWords = {
+  title: "Password Job",
+  runs: "the change of the database's passwords",
+  again: "run the command again",
+  fix: "Fix what its log says, then run the command again.",
+  halfway: "The database may have its new passwords already: run the command again.",
+  unchanged: "The namespace's other Secrets and the app's pods were NOT changed.",
+  beside: (namespace, other) =>
+    `The Job "${other}" of the app works with the database in namespace "${namespace}", so the passwords did not change meanwhile. Nothing was changed.`,
+};
+
 /** The words for a Job of a restore, which `again` takes another time. */
 export const restoreJobWords = (again: string): JobWords => ({
   title: "Restore Job",
@@ -473,6 +484,34 @@ export async function runSnapshotJob(
 ): Promise<ReleaseJobResult & { readonly log: string }> {
   const result = await runJob(client, namespace, jobManifest, options, words);
   return { ...result, log: await fetchJobPodLogs(client, namespace, result.jobName) };
+}
+
+/** What else of the app logs in to its databases in a Job, by the Job's part. */
+const DATABASE_JOBS = ["passwords", "release", "snapshot", "restore"];
+
+/** Refuses to change the databases' passwords while a Job of the app works in one. */
+export async function assertNoDatabaseJob(
+  client: K8sClient,
+  namespace: string,
+  manifest: K8sResource,
+): Promise<void> {
+  const { metadata } = manifest;
+  for (const component of DATABASE_JOBS) {
+    const labels = { ...metadata.labels, [OPSCREW_COMPONENT_LABEL]: component };
+    // Without the name, one that an earlier run left running counts too.
+    const like = { ...manifest, metadata: { ...metadata, name: "", labels } };
+    await assertNoOtherRelease(client, namespace, like, PASSWORD_WORDS);
+  }
+}
+
+/** {@link runReleaseJob} for the `Job` that changes the databases' passwords. */
+export function runPasswordsJob(
+  client: K8sClient,
+  namespace: string,
+  jobManifest: K8sResource,
+  options: ReleaseJobWaitOptions = {},
+): Promise<ReleaseJobResult> {
+  return runJob(client, namespace, jobManifest, options, PASSWORD_WORDS);
 }
 
 async function runJob(

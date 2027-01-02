@@ -4,7 +4,12 @@ import { readTextIfExists } from "@opscrew/core";
 import { injectSecretHashAnnotation, kubernetesTarget } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
-import { resolveK8sClient } from "../provision/kubernetes-client";
+import {
+  databaseImageChanges,
+  keptDatabaseImageText,
+  keptText,
+  resolveK8sClient,
+} from "../provision/kubernetes-client";
 import {
   dockerfileUid,
   liveSecretHash,
@@ -19,6 +24,7 @@ import type { DriftOptions, DriftReport, KubernetesDrift } from "./types";
  *   owned `containers[].image` digest updates (never triggering false drift conflicts!).
  * - Ignores `spec.replicas` on HPA-managed Deployments.
  * - Ignores plaintext `Secret.data` (never reads or diffs secret values).
+ * - Names a kept volume of a database the plan dropped, and its Secret, which is no difference.
  * - Reports manifest diffs, unexpected field-manager conflicts, orphaned OpsCrew-labeled
  *   resources, GitOps markers, and repository YAML file diffs.
  */
@@ -41,11 +47,15 @@ export async function kubernetesDrift(
     () => "dockerfile" as const,
     () => "running" as const,
   );
-  const { bundle, files, live, awaitingFirstImage } = await renderAppManifests(deps, plan, {
-    client,
-    services: k8sServices,
-    user,
-  });
+  const { bundle, files, live, awaitingFirstImage, imageWarnings } = await renderAppManifests(
+    deps,
+    plan,
+    {
+      client,
+      services: k8sServices,
+      user,
+    },
+  );
   const changedFiles: string[] = [];
   const createdFiles: string[] = [];
   for (const file of files) {
@@ -194,8 +204,21 @@ export async function kubernetesDrift(
     changedFiles.length === 0 &&
     createdFiles.length === 0;
 
+  const images = databaseImageChanges(planResult.diffs, plan);
   const notes = [
     ...k8sDrift.warnings,
+    ...images.moved.map(
+      ({ title, service, from, to }) =>
+        `${title} ${service} runs ${from === to ? "an older build of " : ""}${from}; this release of OpsCrew has ${to}. \`opscrew provision\` moves it, and it restarts once.`,
+    ),
+    ...images.kept.map((kept) => keptDatabaseImageText(kept, plan)),
+    ...imageWarnings,
+    // Nothing to put right: provision keeps it on purpose.
+    ...(planResult.kept.length > 0
+      ? [
+          `The plan has no place for what is left of a database in namespace "${target.namespace}", and it stays: ${keptText(planResult.kept)} Put the database back in the plan to use them again; \`opscrew destroy --delete-data\` deletes them with the app.`,
+        ]
+      : []),
     ...(awaitingFirstImage && live !== undefined
       ? [
           "The app's pods still wait for its first image: merge OpsCrew's pull request, and the deploy workflow builds it.",
